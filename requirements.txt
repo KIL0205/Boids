@@ -5,3 +5,4 @@
 
 numpy>=1.26
 pyglet>=2.0
+transitions>=0.9
