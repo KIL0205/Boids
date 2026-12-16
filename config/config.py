@@ -50,6 +50,25 @@ def validate_capture_handling_time(seconds: float) -> None:
         )
 
 
+def validate_handling_speed_mult(mult: float) -> None:
+    """Check a value for ``SimConfig.sailfish_handling_speed_mult``.
+
+    Args:
+        mult: Proposed share of the normal cruise speed, as a plain factor.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        ValueError: If *mult* is not above 0 and at most 1, or is NaN.
+        TypeError: If *mult* is not a real number.
+    """
+    if not 0.0 < mult <= 1.0:
+        raise ValueError(
+            f"sailfish_handling_speed_mult must be > 0 and <= 1, got {mult!r}"
+        )
+
+
 @dataclass(frozen=True)
 class SimConfig:
     """Immutable simulation configuration.
@@ -1210,7 +1229,8 @@ class SimConfig:
     # Capture handling time (simulated seconds).  After a sailfish is credited
     # with a sardine it cannot capture another until this time has passed.
     # Only eating is blocked: steering, targeting, bursts, recovery, and the
-    # fear it causes in sardines continue unchanged.  It is independent of
+    # fear it causes in sardines continue unchanged (slower swimming is a separate
+    # setting, sailfish_handling_speed_mult).  It is independent of
     # sailfish_recovery_duration, which follows a burst and changes movement.
     # 0.0 disables the mechanism and reproduces the original behaviour exactly.
     # The next capture is possible in the first step at which the full time has
@@ -1231,6 +1251,20 @@ class SimConfig:
     # is not a desired behaviour.  The setting can be used without a handling
     # time, so that the correction can be evaluated on its own.
     sailfish_unique_capture_ownership: bool = False
+
+    # Economical swimming while handling a capture.  As long as the handling
+    # timer of a sailfish runs, its speed cannot exceed
+    #     max(sailfish_min_speed, sailfish_max_speed * sailfish_handling_speed_mult)
+    # in any state.  Burst and baitball-strike multipliers do not raise this cap.
+    # Only the cap changes: target choice, steering weights, force limits, bursts,
+    # recovery, and all timers follow their normal rules.
+    # 1.0 disables the mechanism and reproduces the original movement exactly; it
+    # also has no effect without a handling time.
+    # Must be > 0 and <= 1 (checked in __post_init__).  With cruise 250 px/s and
+    # minimum 80 px/s, values below 0.32 all give 80 px/s.
+    # Every value below 1.0 is exploratory: no swimming speed during handling has
+    # been measured for sailfish.  Live changes apply from the next step.
+    sailfish_handling_speed_mult: float = 1.0
 
     # How long (seconds) a sailfish can go without eating before it dies.
     # Apex predators need a longer runway than sardines (sardines starve in
@@ -1412,9 +1446,11 @@ class SimConfig:
 
         Raises:
             ValueError: If ``sailfish_capture_handling_time`` is negative,
-                infinite, or NaN.
+                infinite, or NaN, or if ``sailfish_handling_speed_mult`` is not
+                above 0 and at most 1.
         """
         validate_capture_handling_time(self.sailfish_capture_handling_time)
+        validate_handling_speed_mult(self.sailfish_handling_speed_mult)
 
 
 # Module-level default instance — import this everywhere.

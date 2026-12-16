@@ -17,6 +17,18 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-15: Slower swimming while handling a capture (rules-based sailfish).
+  Why: while a sailfish handles a capture it cannot eat, but it kept hunting at full speed and spent much of its energy on chases that could not feed it. The setting is off by default, so default behavior is unchanged.
+  What changed:
+
+  1. **One config field** — [config/config.py](config/config.py): `sailfish_handling_speed_mult: float = 1.0`. While the fish's own handling timer runs, its speed cannot exceed `max(sailfish_min_speed, sailfish_max_speed * sailfish_handling_speed_mult)`. Must be > 0 and <= 1; `SimConfig.__post_init__` raises `ValueError` otherwise. 1.0 is off. Without a handling time it has no effect.
+  2. **Settings file** — [config/config_io.py](config/config_io.py): an invalid saved value is dropped, so the default applies. Both range checks now share one table, `_RANGE_CHECKS`.
+  3. **Speed cap** — [sim/sailfish.py](sim/sailfish.py), `Sailfish.update()`: the cap applies in every state, bursts and baitball strikes included, and only ever lowers the state's own cap. Force limits, steering rules, state changes, and all timers are unchanged. The existing speed clamp enforces it in one step.
+  4. **Menu** — [config/config_menu.py](config/config_menu.py): row "Handling speed" below "Capture handling" in ECOLOGY (0.10–1.00, step 0.01, Shift 0.10). With cruise 250 and minimum 80 px/s, values below 0.32 all give 80 px/s.
+  5. **Tests** — [tests/tests.py](tests/tests.py): `TestSailfishHandlingSpeed` (14 tests).
+
+  Verification: full suite `python -m unittest tests.tests` → **346/346 pass**. With the setting at 1.0, or without a handling time, per-step state hashes match commit `7b1eeff` in 11 cases on the CPU and GPU prey-force paths.
+
 - 2026-12-15: Capture handling time and unique capture ownership (rules-based sailfish).
   Why: a sailfish could capture one sardine in every simulation step, and two sailfish could both be credited with the same sardine. Both settings are off by default, so default behavior is unchanged.
   What changed:
@@ -587,6 +599,7 @@ Sailfish:
 - BAITBALL_STRIKE: high-speed center pass-through across baitball. Used as one deliberate strike mode after orbit patience.
 - RECOVER: post-burst/strike recovery; exits to ORBIT_BAITBALL when baitball context remains valid, otherwise to TRACK_SCHOOL/TARGET_LOCK.
 - Capture handling time (`sailfish_capture_handling_time`, default 0 = off): after a credited capture the fish cannot capture again for this long. It keeps swimming, targeting, bursting, and scaring sardines. It is independent of RECOVER, which follows a burst and changes movement.
+- Handling speed (`sailfish_handling_speed_mult`, default 1.0 = off): while the handling timer runs, limits the fish's speed to this share of cruise speed in every state, bursts included, but never below `sailfish_min_speed`. It reads only the fish's own timer.
 - Capture ownership (`sailfish_unique_capture_ownership`, default off): when on, or when a handling time is set, a sardine reached by two sailfish in one step feeds only the first in update order. When off, both are credited (original rule).
 - Cooperative herding: each frame `simulation.py` detects dense sardine clusters (`_detect_baitballs`) and pushes `_BaitballInfo` to each sailfish. Sailfish in ORBIT_BAITBALL use stable slot assignment + orbit rotation to maintain distributed pressure.
 - All existing ecology (eating, hunger, starvation, reproduction, soft cap) is unchanged.
@@ -639,7 +652,7 @@ Runtime menu:
 - PERFORMANCE: frame timing HUD toggle, baitball detect interval, GPU sardine forces toggle.
 - POWER MANAGEMENT: prevent system sleep toggle.
 - Visible rows: 16, with scrolling indicators.
-- A row can carry an explanation (`_MenuItem.help_text`), shown below the panel while it is selected. Currently used by ECOLOGY → Capture handling.
+- A row can carry an explanation (`_MenuItem.help_text`), shown below the panel while it is selected. Currently used by ECOLOGY → Capture handling and Handling speed.
 - `sailfish_unique_capture_ownership` has no menu row. Set it in [config/config.py](config/config.py) or [boids_overrides.json](boids_overrides.json).
 
 Sardine color controls in menu:

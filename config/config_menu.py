@@ -308,6 +308,11 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
               help_text="Capture handling time (s): after a successful capture, "
                         "that sailfish cannot capture again for this long. "
                         "It keeps hunting. 0 = off."),
+    _MenuItem("Handling speed",  "sailfish_handling_speed_mult", 0.01, 0.1, 0.1, 1.0,
+              decimals=2,
+              help_text="Speed limit during capture handling, as a share of "
+                        "Sailfish speed. Also limits bursts. "
+                        "Never below the minimum speed. 1 = off."),
     _MenuItem("Sailfish repro",  "sailfish_eat_threshold",   1.0,   5.0,   0.0,   75.0),
     _MenuItem("Sailfish starve", "sailfish_starvation_time", 1.0,  30.0,   0.0,  600.0),
     _MenuItem("Sailfish max",    "sailfish_max_count",       1.0,   5.0,   0.0,  200.0),

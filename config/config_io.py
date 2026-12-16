@@ -43,7 +43,11 @@ import pathlib
 import typing
 from typing import Any
 
-from config.config import SimConfig, validate_capture_handling_time
+from config.config import (
+    SimConfig,
+    validate_capture_handling_time,
+    validate_handling_speed_mult,
+)
 
 # Override file lives at the project root (one level up from this package).
 OVERRIDE_FILE = pathlib.Path(__file__).parent.parent / "boids_overrides.json"
@@ -71,6 +75,12 @@ _VALID_SARDINE_PALETTES: frozenset[str] = frozenset({
 _VALID_SAILFISH_MODES: frozenset[str] = frozenset({
     "default", "white", "red", "blue", "black",
 })
+
+# Fields whose range SimConfig checks, with the function that checks each one.
+_RANGE_CHECKS: dict[str, Any] = {
+    "sailfish_capture_handling_time": validate_capture_handling_time,
+    "sailfish_handling_speed_mult": validate_handling_speed_mult,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -219,11 +229,11 @@ def load_overrides() -> dict[str, Any]:
         if key == "sailfish_color_mode" and coerced not in _VALID_SAILFISH_MODES:
             continue
 
-        # SimConfig raises on an invalid handling time.  Drop it here so that a
-        # hand-edited file still starts with the default (0.0, disabled).
-        if key == "sailfish_capture_handling_time":
+        # SimConfig raises on these values when they are out of range.  Drop them
+        # here so that a hand-edited file still starts with the default (disabled).
+        if key in _RANGE_CHECKS:
             try:
-                validate_capture_handling_time(coerced)
+                _RANGE_CHECKS[key](coerced)
             except ValueError:
                 continue
 

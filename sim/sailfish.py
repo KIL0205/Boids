@@ -297,8 +297,9 @@ class Sailfish(Boid):
         # _dt:                dt cached in update() for use in _compute_forces.
         # _handling_timer:    seconds until this fish may capture again after a
         #   credited capture; set and decremented by Simulation in every state.
-        #   It blocks eating only and is independent of _recovery_timer.  A new
-        #   fish starts at 0.0, so it can capture at once.
+        #   It blocks eating and, with sailfish_handling_speed_mult below 1.0,
+        #   lowers the speed cap (see update()).  It is independent of
+        #   _recovery_timer.  A new fish starts at 0.0, so it can capture at once.
         self._no_sardines_timer: float = 0.0
         self._recovery_timer:    float = 0.0
         self._handling_timer:    float = 0.0
@@ -384,7 +385,12 @@ class Sailfish(Boid):
     # ------------------------------------------------------------------ #
 
     def update(self, dt: float) -> None:
-        """Apply state-specific speed caps and delegate to Boid integration."""
+        """Apply speed and force caps, then delegate to Boid integration.
+
+        The state sets the caps.  While this fish handles a capture,
+        ``sailfish_handling_speed_mult`` below 1.0 lowers the speed cap further,
+        in every state.
+        """
         self._dt = dt
         cfg = self._config
         if self._burst_timer > 0.0 and self.state == "burst_attack":
@@ -399,6 +405,16 @@ class Sailfish(Boid):
             # Restore base values so live config changes propagate.
             self.max_speed = cfg.sailfish_max_speed
             self.max_force = cfg.sailfish_max_force
+        # Economical swimming while handling a capture.  The cap is relative to
+        # cruise speed, so a burst or strike multiplier does not raise it.  It
+        # never goes below min_speed, and only ever lowers the state's own cap.
+        # The timer is read, not changed; states and force limits stay as set above.
+        if self._handling_timer > 0.0 and cfg.sailfish_handling_speed_mult < 1.0:
+            handling_cap = max(
+                cfg.sailfish_min_speed,
+                cfg.sailfish_max_speed * cfg.sailfish_handling_speed_mult,
+            )
+            self.max_speed = min(self.max_speed, handling_cap)
         super().update(dt)
 
     # ------------------------------------------------------------------ #

@@ -3727,6 +3727,352 @@ class TestSailfishCaptureHandling(unittest.TestCase):
                     self.assertTrue((gaps >= 30).all(), gaps)
 
 
+# ── Economical swimming while handling a capture ─────────────────────────────
+
+class TestSailfishHandlingSpeed(unittest.TestCase):
+    """Check the speed cap that applies while a sailfish handles a capture.
+
+    With the settings used here cruise speed is 250 px/s, minimum speed 80 px/s,
+    and the handling cap at a multiplier of 0.5 is 125 px/s.
+    """
+
+    DT = 1 / 60
+    STATES = ("patrol", "track_school", "target_lock", "burst_attack", "recover",
+              "orbit_baitball", "baitball_strike")
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _fish(self, state="track_school", speed=600.0, handling=1.0, **overrides):
+        """Build one sailfish in an empty sea.
+
+        Args:
+            state: State machine state of the fish; burst and strike timers run.
+            speed: Initial speed in px/s, along +x.
+            handling: Seconds left on its handling timer.
+            **overrides: SimConfig fields that replace the defaults used here.
+
+        Returns:
+            (simulation, sailfish).
+        """
+        from sim.sailfish import Sailfish
+        cfg = SimConfig(**{**dict(
+            num_sardines=0, num_sailfish=0, num_algae=0, algae_respawn_rate=0.0,
+            sailfish_max_speed=250.0, sailfish_min_speed=80.0,
+            sailfish_burst_speed_mult=2.0, sailfish_burst_force_mult=1.5,
+            sailfish_starvation_enabled=False, sailfish_capture_handling_time=3.0,
+            sailfish_handling_speed_mult=0.5,
+        ), **overrides})
+        sim = Simulation(cfg)
+        fish = Sailfish(300.0, 300.0, speed, 0.0, cfg, sim._grid, sim._sailfish_grid)
+        sim.sailfish.append(fish)
+        fish.state, fish._handling_timer = state, handling
+        fish._burst_timer = 1.0 if state == "burst_attack" else 0.0
+        fish._baitball_strike_timer = 1.0 if state == "baitball_strike" else 0.0
+        fish._recovery_timer = 5.0 if state == "recover" else 0.0
+        return sim, fish
+
+    def _school(self, steps, backend=None, **overrides):
+        """Run the shared school of 600 sardines and eight sailfish.
+
+        Args and return value: see TestSailfishCaptureHandling._school_run().
+        """
+        return TestSailfishCaptureHandling()._school_run(steps, backend, **overrides)
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_default_is_off_and_invalid_values_are_rejected(self):
+        """The default is 1.0; only values above 0 and up to 1 are accepted.
+
+        No arguments; returns None.
+        """
+        import dataclasses
+        self.assertEqual(SimConfig().sailfish_handling_speed_mult, 1.0)
+        for bad in (0.0, -0.5, 1.01, math.nan, math.inf, -math.inf):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    SimConfig(sailfish_handling_speed_mult=bad)
+                with self.assertRaises(ValueError):
+                    dataclasses.replace(CONFIG, sailfish_handling_speed_mult=bad)
+        for good in (0.01, 0.32, 0.5, 0.7, 1.0, 1):
+            SimConfig(sailfish_handling_speed_mult=good)
+
+    def test_saved_settings(self):
+        """Valid values load and save; missing and invalid values give the default.
+
+        Uses a temporary file, never the real boids_overrides.json.  No
+        arguments; returns None.
+        """
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for text, expected in (("0.5", 0.5), ("1", 1.0), ("0", 1.0), ("-1", 1.0),
+                                       ("1.5", 1.0), ("NaN", 1.0), ("Infinity", 1.0),
+                                       ("null", 1.0), (None, 1.0)):
+                    with self.subTest(value=text):
+                        path.write_text("{}" if text is None else
+                                        f'{{"sailfish_handling_speed_mult": {text}}}')
+                        loaded = SimConfig(**config_io.load_overrides())
+                        self.assertEqual(loaded.sailfish_handling_speed_mult, expected)
+                config_io.save_config(SimConfig(sailfish_handling_speed_mult=0.32))
+                loaded = SimConfig(**config_io.load_overrides())
+        self.assertEqual(loaded.sailfish_handling_speed_mult, 0.32)
+
+    def test_menu_row(self):
+        """Every menu value is valid, and the row reaches the planned values.
+
+        No arguments; returns None.
+        """
+        import config.config_menu as menu
+        row = next(r for r in menu._ROWS
+                   if getattr(r, "field", None) == "sailfish_handling_speed_mult")
+        self.assertGreater(row.min_val, 0.0)
+        self.assertEqual(row.max_val, 1.0)
+        for value in (row.min_val, 0.32, 0.5, 0.7, row.max_val):
+            steps = (row.max_val - value) / row.step
+            self.assertAlmostEqual(steps, round(steps), places=9)
+            cfg = SimConfig(sailfish_handling_speed_mult=value)
+            self.assertTrue(menu._row_text(row, cfg, False).endswith(f"{value:.2f}"))
+        self.assertIn("Also limits bursts", menu._help_text(row))
+
+    # ── The cap ───────────────────────────────────────────────────────
+
+    def test_cap_holds_in_every_state_and_leaves_force_alone(self):
+        """A handling fish is held at 125 px/s in every state.  Without handling,
+        or with the multiplier at 1.0, each state keeps its own cap.
+
+        No arguments; returns None.
+        """
+        own = {"burst_attack": 500.0, "baitball_strike": 250.0 * 1.55}
+        for state in self.STATES:
+            for handling, mult, cap in ((1.0, 0.5, 125.0), (0.0, 0.5, own.get(state, 250.0)),
+                                        (1.0, 1.0, own.get(state, 250.0))):
+                with self.subTest(state=state, handling=handling, mult=mult):
+                    _, fish = self._fish(state, handling=handling,
+                                         sailfish_handling_speed_mult=mult)
+                    fish.update(self.DT)
+                    self.assertAlmostEqual(fish.max_speed, cap)
+                    self.assertAlmostEqual(fish.speed, cap)
+                    self.assertEqual(
+                        fish.max_force,
+                        fish._config.sailfish_max_force * (1.5 if state == "burst_attack" else 1))
+
+    def test_cap_never_contradicts_the_speed_limits(self):
+        """The cap stops at the minimum speed and never raises a lower limit.
+
+        No arguments; returns None.
+        """
+        for cruise, floor, mult, cap in ((250.0, 80.0, 0.7, 175.0), (250.0, 80.0, 0.32, 80.0),
+                                         (250.0, 80.0, 0.1, 80.0), (250.0, 0.0, 0.1, 25.0),
+                                         (250.0, 250.0, 0.5, 250.0), (200.0, 80.0, 0.5, 100.0)):
+            with self.subTest(cruise=cruise, floor=floor, mult=mult):
+                _, fish = self._fish(sailfish_max_speed=cruise, sailfish_min_speed=floor,
+                                     sailfish_handling_speed_mult=mult)
+                for _ in range(5):
+                    fish.update(self.DT)
+                    self.assertAlmostEqual(fish.max_speed, cap)
+                    self.assertAlmostEqual(fish.speed, cap)
+                    self.assertGreaterEqual(fish.max_speed, fish.min_speed)
+                    self.assertEqual(fish.min_speed, floor)
+        # Cruise below the minimum is contradictory already; nothing changes there.
+        _, fish = self._fish(sailfish_max_speed=50.0)
+        fish.update(self.DT)
+        self.assertEqual(fish.max_speed, 50.0)
+
+    def test_cap_lasts_exactly_as_long_as_handling(self):
+        """The steps after a capture are capped up to and including the step in
+        which the fish can eat again; the next step is not.
+
+        No arguments; returns None.
+        """
+        for duration in (0.10, 0.50, 3.00):
+            with self.subTest(duration=duration):
+                sim = TestSailfishCaptureHandling()._sim(
+                    sailfish_max_speed=250.0, sailfish_capture_handling_time=duration,
+                    sailfish_handling_speed_mult=0.5)
+                still, caps, food = TestSailfishCaptureHandling(), [], []
+                for _ in range(2 * round(duration * 60) + 2):
+                    still._step(sim)
+                    caps.append(sim.sailfish[0].max_speed)
+                    food.append(sim.sailfish[0].food_counter)
+                eaten = [k for k, f in enumerate(food) if f > (food[k - 1] if k else 0)]
+                steps = round(duration * 60)
+                self.assertEqual(eaten, [0, steps, 2 * steps])
+                self.assertEqual(caps[:1], [250.0])
+                self.assertEqual(set(caps[1:]), {125.0})      # it eats again at once
+                sim.sardines.clear()
+                still._step(sim, steps)
+                self.assertEqual(sim.sailfish[0]._handling_timer, 0.0)
+                still._step(sim)
+                self.assertEqual(sim.sailfish[0].max_speed, 250.0)
+
+    def test_speed_returns_through_steering_only(self):
+        """After handling, the fish speeds up no faster than its force allows.
+
+        No arguments; returns None.
+        """
+        from sim.sardine import Sardine
+        sim, fish = self._fish(speed=250.0, handling=10 * self.DT,
+                               sailfish_target_acquire_radius=1.0, radius_flee=0.0,
+                               sailfish_baitball_enabled=False)
+        sim.sardines.append(Sardine(600.0, 300.0, 0.0, 0.0, sim.config, sim._grid,
+                                    sim._sailfish_grid))
+        speeds = [fish.speed]
+        for _ in range(60):
+            sim.update(self.DT)
+            speeds.append(fish.speed)
+        self.assertTrue(np.allclose(speeds[1:11], 125.0))
+        gain = np.diff(speeds[10:])
+        limit = sim.config.sailfish_max_force * sim.config.weight_pursuit * self.DT
+        self.assertGreater(gain[0], 0.0)
+        self.assertLessEqual(gain.max(), limit + 1e-6)
+        self.assertGreater(max(speeds[11:]), 200.0)
+
+    # ── States and timers ─────────────────────────────────────────────
+
+    def test_burst_rules_are_unchanged(self):
+        """A running burst keeps its timer and ends in recovery, at capped speed;
+        a new burst can still start.  No arguments; returns None."""
+        from sim.sardine import Sardine
+        outcomes = []
+        for mult in (1.0, 0.5):
+            with self.subTest(mult=mult):
+                sim, fish = self._fish("target_lock", speed=125.0, handling=3.0,
+                                       sailfish_handling_speed_mult=mult,
+                                       sailfish_burst_duration=0.5, radius_flee=0.0,
+                                       sailfish_baitball_enabled=False)
+                prey = Sardine(360.0, 300.0, 0.0, 0.0, sim.config, sim._grid, sim._sailfish_grid)
+                sim.sardines.append(prey)
+                fish._target_sardine, fish._target_lock_timer = prey, 4.0
+                sim.update(self.DT)
+                self.assertEqual(fish.state, "burst_attack")
+                steps = 1
+                while fish.state == "burst_attack" and steps < 100:
+                    sim.update(self.DT)
+                    steps += 1
+                    if mult < 1.0:
+                        self.assertLessEqual(fish.speed, 125.0 + 1e-9)
+                self.assertEqual(fish.state, "recover")
+                self.assertGreater(fish._recovery_timer, 0.0)
+                outcomes.append((steps, fish._recovery_timer, fish._burst_cooldown_timer,
+                                 fish._handling_timer))
+        self.assertIn(outcomes[0][0], (30, 31))          # the burst timer may end a step late
+        self.assertEqual(outcomes[0], outcomes[1])
+
+    def test_recovery_alone_is_not_slowed(self):
+        """Only the handling timer slows a fish; recovery does not, and losing the
+        cap during recovery does not end recovery.  No arguments; returns None."""
+        sim, fish = self._fish("recover", handling=0.1)
+        for k in range(1, 12):
+            fish.velocity[:] = 600.0, 0.0
+            sim.update(self.DT)
+            self.assertEqual(fish.state, "recover")
+            self.assertAlmostEqual(fish.speed, 125.0 if k <= 6 else 250.0)
+            self.assertAlmostEqual(fish._recovery_timer, 5.0 - k * self.DT)
+
+    def test_capture_rules_do_not_depend_on_the_multiplier(self):
+        """Still fish capture, wait, and lose contested sardines at the same steps
+        and with the same timers.  No arguments; returns None."""
+        logs = []
+        for mult in (1.0, 0.5, 0.1):
+            helper = TestSailfishCaptureHandling()
+            sim = helper._sim(sailfish=((100.0, 100.0), (120.0, 100.0)),
+                              sardines=((110.0, 100.0),) * 6, sailfish_capture_handling_time=0.1,
+                              sailfish_handling_speed_mult=mult)
+            log = []
+            for _ in range(30):
+                helper._step(sim)
+                log.append([(f.food_counter, f._handling_timer, f.hunger_timer, f._recovery_timer,
+                             f._burst_timer, f.state) for f in sim.sailfish]
+                           + [len(sim.sardines), sim.stats_contested_captures,
+                              sim.stats_eat_blocked_by_handling])
+            logs.append(log)
+        self.assertEqual(logs[0], logs[1])
+        self.assertEqual(logs[0], logs[2])
+        self.assertEqual(logs[0][-1][-3:-1], [0, 1])     # all eaten, one contested
+
+    def test_cap_belongs_to_one_fish(self):
+        """Partners and new fish keep their normal speed.  No arguments; returns None."""
+        from sim.sailfish import Sailfish
+        sim, fish = self._fish(speed=250.0)
+        partner = Sailfish(600.0, 300.0, 250.0, 0.0, sim.config, sim._grid, sim._sailfish_grid)
+        sim.sailfish.append(partner)
+        sim.update(self.DT)
+        self.assertAlmostEqual(fish.speed, 125.0)
+        self.assertAlmostEqual(partner.speed, 250.0)
+        sim.add_sailfish(1)
+        sim.update(self.DT)
+        self.assertEqual(sim.sailfish[-1].max_speed, 250.0)
+
+    def test_live_changes(self):
+        """A new multiplier, cruise speed, or handling time acts in the next step.
+
+        No arguments; returns None.
+        """
+        import dataclasses
+        sim, fish = self._fish(speed=250.0)
+        for field, value, cap in (("sailfish_handling_speed_mult", 0.7, 175.0),
+                                  ("sailfish_handling_speed_mult", 1.0, 250.0),
+                                  ("sailfish_handling_speed_mult", 0.5, 125.0),
+                                  ("sailfish_max_speed", 400.0, 200.0),
+                                  ("sailfish_capture_handling_time", 0.0, 400.0)):
+            with self.subTest(field=field, value=value):
+                sim.apply_config(dataclasses.replace(sim.config, **{field: value}))
+                fish.velocity[:] = 600.0, 0.0
+                sim.update(self.DT)
+                self.assertAlmostEqual(fish.speed, cap)
+
+    # ── Whole schools ─────────────────────────────────────────────────
+
+    def test_no_effect_without_handling_or_before_the_first_capture(self):
+        """Without a handling time the multiplier changes nothing.  With one, all
+        fish move identically up to the step of the first capture.
+
+        No arguments; returns None.
+        """
+        free = self._school(60, sailfish_unique_capture_ownership=True)
+        self.assertEqual(free, self._school(60, sailfish_unique_capture_ownership=True,
+                                            sailfish_handling_speed_mult=0.5))
+        full = self._school(60, sailfish_capture_handling_time=0.5)
+        slow = self._school(60, sailfish_capture_handling_time=0.5,
+                            sailfish_handling_speed_mult=0.5)
+        first = next(k for k in range(60) if full[k][3] > 0)
+        self.assertEqual(full[:first + 1], slow[:first + 1])
+        self.assertNotEqual(full[first + 1][0], slow[first + 1][0])
+
+    def test_schools_on_both_force_paths(self):
+        """On the CPU and GPU paths a handling fish stays within the cap, others
+        exceed it, and captures keep their rules.
+
+        The GPU case is skipped when no backend is available.  No arguments;
+        returns None.
+        """
+        from sim.sardine_gpu import try_create_backend
+        for path in ("cpu", "gpu"):
+            with self.subTest(path=path):
+                backend = try_create_backend() if path == "gpu" else None
+                if path == "gpu" and backend is None:
+                    self.skipTest("GPU backend unavailable")
+                log = self._school(150, backend, sailfish_max_speed=250.0,
+                                   sailfish_min_speed=80.0, sailfish_capture_handling_time=0.5,
+                                   sailfish_handling_speed_mult=0.5)
+                food = np.array([entry[1] for entry in log])
+                state = np.array([np.frombuffer(entry[0][:8 * 4 * 8]).reshape(8, 4)
+                                  for entry in log])
+                speed = np.hypot(state[..., 2], state[..., 3])
+                slowed = np.zeros_like(speed, dtype=bool)
+                for step, fish in zip(*np.nonzero(np.diff(food, axis=0, prepend=0.0))):
+                    slowed[step + 1:step + 31, fish] = True
+                self.assertGreater(slowed.sum(), 100)
+                self.assertLessEqual(speed[slowed].max(), 125.0 + 1e-6)
+                self.assertGreater(speed[~slowed].max(), 125.0)
+                self.assertTrue(all(row.sum() == entry[3] for row, entry in zip(food, log)))
+
+
 # ── Stage 8.8: sailfish reproduction ─────────────────────────────────────────
 
 def _make_sailfish_reproduction_sim(
