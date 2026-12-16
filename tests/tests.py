@@ -3267,6 +3267,466 @@ class TestConfigMenuEcosystem(unittest.TestCase):
         )
 
 
+# ── Capture handling time and capture ownership ──────────────────────────────
+
+class TestSailfishCaptureHandling(unittest.TestCase):
+    """Check the post-capture handling timer and unique capture ownership.
+
+    Most tests use still fish: every fish is put back at its starting point
+    before each step, so only the eating rules decide the result.
+    """
+
+    DT = 1 / 60
+    DURATIONS = (0.10, 0.25, 0.50, 1.00, 3.00)   # simulated seconds
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _sim(self, sailfish=((100.0, 100.0),), sardines=((110.0, 100.0),) * 4, **overrides):
+        """Build a simulation of still, hunting fish.
+
+        Args:
+            sailfish: Positions (x, y) in px, in update order.
+            sardines: Positions (x, y) in px.  Equal positions are allowed.
+            **overrides: SimConfig fields that replace the defaults used here.
+
+        Returns:
+            The Simulation.  Its sailfish see the sardines and stay in
+            TRACK_SCHOOL, because the target radius is only 1 px.
+        """
+        from sim.sardine import Sardine
+        from sim.sailfish import Sailfish
+
+        cfg = SimConfig(**{**dict(
+            num_sardines=0, num_sailfish=0, num_algae=0, algae_respawn_rate=0.0,
+            sailfish_eat_radius=30.0, sailfish_target_acquire_radius=1.0,
+            sailfish_baitball_enabled=False,
+            sardine_starvation_time=0.0, sailfish_starvation_time=0.0,
+            sailfish_initial_hunger_time=0.0, sardine_initial_hunger_time=0.0,
+            sardine_eat_threshold=0, sailfish_reproduction_enabled=False,
+            sardine_min_speed=0.0, sailfish_min_speed=0.0,
+        ), **overrides})
+        sim = Simulation(cfg)
+        sim.sailfish.extend(
+            Sailfish(x, y, 0.0, 0.0, cfg, sim._grid, sim._sailfish_grid) for x, y in sailfish)
+        sim.sardines.extend(
+            Sardine(x, y, 0.0, 0.0, cfg, sim._grid, sim._sailfish_grid) for x, y in sardines)
+        return sim
+
+    def _step(self, sim, steps=1, dt=DT):
+        """Advance *sim* by *steps* steps of *dt* seconds with fish held in place.
+
+        Args:
+            sim: Simulation to advance; it is modified.
+            steps: Number of steps.
+            dt: Step length in seconds.
+
+        Returns:
+            None.
+        """
+        for _ in range(steps):
+            places = [(b, b.position.copy()) for b in (*sim.sailfish, *sim.sardines)]
+            sim.update(dt)
+            for boid, position in places:
+                boid.position[:] = position
+                boid.velocity[:] = 0.0
+
+    def _capture_steps(self, sim, dts):
+        """Return the step numbers (from 1) at which the first sailfish gained food.
+
+        Args:
+            sim: Simulation to advance; it is modified.
+            dts: Step lengths in seconds, one per step.
+        """
+        fish, steps = sim.sailfish[0], []
+        for k, dt in enumerate(dts, start=1):
+            before = fish.food_counter
+            self._step(sim, dt=dt)
+            if fish.food_counter > before:
+                steps.append(k)
+        return steps
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_defaults_keep_the_original_rules(self):
+        """Both settings are off by default.  No arguments; returns None."""
+        self.assertEqual(SimConfig().sailfish_capture_handling_time, 0.0)
+        self.assertIs(SimConfig().sailfish_unique_capture_ownership, False)
+
+    def test_invalid_handling_times_are_rejected(self):
+        """Construction and replace() reject values; the menu limit plays no part.
+
+        No arguments; returns None.
+        """
+        import dataclasses
+        for bad in (-0.1, math.nan, math.inf, -math.inf):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    SimConfig(sailfish_capture_handling_time=bad)
+                with self.assertRaises(ValueError):
+                    dataclasses.replace(CONFIG, sailfish_capture_handling_time=bad)
+        self.assertEqual(
+            SimConfig(sailfish_capture_handling_time=7.5).sailfish_capture_handling_time, 7.5)
+
+    def test_saved_settings(self):
+        """Valid values load; missing and invalid values fall back to the default.
+
+        Uses a temporary file, never the real boids_overrides.json.  No
+        arguments; returns None.
+        """
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+
+        cases = (
+            ("{}", 0.0),
+            ('{"sailfish_capture_handling_time": 0.25}', 0.25),
+            ('{"sailfish_capture_handling_time": 1}', 1.0),
+            ('{"sailfish_capture_handling_time": -1.0}', 0.0),
+            ('{"sailfish_capture_handling_time": NaN}', 0.0),
+            ('{"sailfish_capture_handling_time": Infinity}', 0.0),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for text, expected in cases:
+                    with self.subTest(file=text):
+                        path.write_text(text)
+                        loaded = SimConfig(**config_io.load_overrides())
+                        self.assertEqual(loaded.sailfish_capture_handling_time, expected)
+                config_io.save_config(SimConfig(sailfish_capture_handling_time=0.5,
+                                                sailfish_unique_capture_ownership=True))
+                loaded = SimConfig(**config_io.load_overrides())
+        self.assertEqual(loaded.sailfish_capture_handling_time, 0.5)
+        self.assertIs(loaded.sailfish_unique_capture_ownership, True)
+
+    def test_menu_row(self):
+        """The menu row covers every planned duration and explains itself.
+
+        No arguments; returns None.
+        """
+        import config.config_menu as menu
+        row = next(r for r in menu._ROWS
+                   if getattr(r, "field", None) == "sailfish_capture_handling_time")
+        self.assertEqual((row.min_val, row.max_val), (0.0, 5.0))
+        for duration in self.DURATIONS:
+            steps = duration / row.step
+            self.assertAlmostEqual(steps, round(steps), places=9)
+            cfg = SimConfig(sailfish_capture_handling_time=duration)
+            self.assertTrue(menu._row_text(row, cfg, False).endswith(f"{duration:.2f}"))
+        self.assertIn("cannot capture again", menu._help_text(row))
+
+    # ── Timer ─────────────────────────────────────────────────────────
+
+    def test_zero_allows_a_capture_in_every_step(self):
+        """With no handling time a fish eats in consecutive steps, in both
+        ownership modes.  No arguments; returns None."""
+        for unique in (False, True):
+            with self.subTest(unique=unique):
+                sim = self._sim(sailfish_unique_capture_ownership=unique)
+                self.assertEqual(self._capture_steps(sim, [self.DT] * 6), [1, 2, 3, 4])
+                self.assertEqual(sim.sailfish[0]._handling_timer, 0.0)
+                self.assertEqual(sim.stats_eat_blocked_by_handling, 0)
+
+    def test_next_capture_is_at_the_first_step_after_the_full_time(self):
+        """The fish is blocked one step before expiry and eligible at expiry.
+
+        Covers every planned duration at three step rates.  No arguments;
+        returns None.
+        """
+        for rate in (30, 60, 120):
+            for duration in self.DURATIONS:
+                with self.subTest(rate=rate, duration=duration):
+                    # Rounded up to whole steps; 0.25 s at 30 steps/s is 7.5 steps.
+                    expected = math.ceil(round(duration * rate, 6))
+                    sim = self._sim(sailfish_capture_handling_time=duration)
+                    captures = self._capture_steps(sim, [1 / rate] * (2 * expected + 1))
+                    self.assertEqual(captures, [1, 1 + expected, 1 + 2 * expected])
+
+    def test_uneven_steps_use_simulated_time(self):
+        """Uneven steps add up in seconds, not in steps.  No arguments; returns None."""
+        sim = self._sim(sailfish_capture_handling_time=0.10)
+        # Time since the capture in step 1: 0.04, 0.05, 0.099, 0.101 s.
+        self.assertEqual(
+            self._capture_steps(sim, [0.02, 0.04, 0.01, 0.049, 0.002]), [1, 5])
+
+    def test_blocked_capture_has_no_side_effects(self):
+        """While blocked, prey, food, and statistics stay the same, hunger grows,
+        and the timer is not restarted.  No arguments; returns None."""
+        sim = self._sim(sailfish_capture_handling_time=0.5)
+        fish = sim.sailfish[0]
+        self._step(sim)
+        self.assertEqual(fish._handling_timer, 0.5)   # not shortened by its own step
+        self._step(sim, 10)
+        self.assertEqual((len(sim.sardines), fish.food_counter, sim.stats_sardines_eaten),
+                         (3, 1.0, 1))
+        self.assertTrue(all(s.is_alive for s in sim.sardines))
+        self.assertAlmostEqual(fish.hunger_timer, 10 * self.DT)
+        self.assertAlmostEqual(fish._handling_timer, 0.5 - 10 * self.DT)
+        self.assertEqual(sim.stats_eat_blocked_by_handling, 10)
+
+    def test_hunting_without_a_capture_starts_no_timer(self):
+        """Prey out of reach, a lost target, and the end of a burst do not count.
+
+        No arguments; returns None.
+        """
+        sim = self._sim(sardines=((160.0, 100.0),), sailfish_capture_handling_time=0.5,
+                        sailfish_target_acquire_radius=100.0,
+                        sailfish_burst_trigger_radius=80.0, sailfish_burst_duration=0.1)
+        fish, states = sim.sailfish[0], set()
+        for _ in range(30):
+            self._step(sim)
+            states.add(fish.state)
+            self.assertEqual(fish._handling_timer, 0.0)
+        self.assertLessEqual({"burst_attack", "recover"}, states)
+        sim.sardines[0].is_alive = False
+        sim.sardines.clear()
+        self._step(sim, 30)
+        self.assertEqual((fish._handling_timer, fish.food_counter), (0.0, 0.0))
+
+    def test_timer_runs_in_every_state_and_ignores_transitions(self):
+        """State changes neither pause nor reset the timer.  No arguments; returns None."""
+        sim = self._sim(sardines=((600.0, 100.0),), sailfish_capture_handling_time=1.0)
+        fish = sim.sailfish[0]
+        fish._handling_timer = 1.0
+        for k, state in enumerate(("patrol", "track_school", "target_lock", "burst_attack",
+                                   "recover", "orbit_baitball", "baitball_strike"), start=1):
+            fish.state = state
+            fish._recovery_timer = 5.0 if state == "recover" else 0.0
+            self._step(sim)
+            self.assertAlmostEqual(fish._handling_timer, 1.0 - k * self.DT, msg=state)
+
+    def test_recovery_and_handling_are_independent(self):
+        """A fish eats only after both timers have ended, whichever is longer.
+
+        No arguments; returns None.
+        """
+        for handling, recovery in ((0.2, 0.1), (0.1, 0.2)):
+            with self.subTest(handling=handling, recovery=recovery):
+                sim = self._sim(sailfish_capture_handling_time=handling)
+                fish = sim.sailfish[0]
+                self._step(sim)
+                fish.state, fish._recovery_timer = "recover", recovery
+                self._step(sim)
+                self.assertAlmostEqual(fish._handling_timer, handling - self.DT)
+                self.assertAlmostEqual(fish._recovery_timer, recovery - self.DT)
+                self._step(sim, 10)          # 11 of the 12 steps of the longer timer
+                self.assertEqual(fish.food_counter, 1.0)
+                self._step(sim, 2)           # one spare step: recovery has no tolerance
+                self.assertEqual(fish.food_counter, 2.0)
+
+    def test_timers_belong_to_one_fish(self):
+        """A capture by one fish does not block another.  No arguments; returns None."""
+        sim = self._sim(sailfish=((100.0, 100.0), (400.0, 100.0)),
+                        sardines=((110.0, 100.0),) * 3, sailfish_capture_handling_time=0.5)
+        first, second = sim.sailfish
+        self._step(sim, 5)
+        self.assertEqual((first.food_counter, second.food_counter), (1.0, 0.0))
+        self.assertEqual(second._handling_timer, 0.0)
+        second.position[:] = 100.0, 110.0
+        self._step(sim)
+        self.assertEqual((first.food_counter, second.food_counter), (1.0, 1.0))
+        self.assertEqual(second._handling_timer, 0.5)
+        self.assertAlmostEqual(first._handling_timer, 0.5 - 5 * self.DT)
+
+    def test_new_fish_can_eat_at_once(self):
+        """Fish of a new simulation and added fish start without a timer.
+
+        No arguments; returns None.
+        """
+        sim = self._sim(sailfish_capture_handling_time=3.0)
+        self._step(sim)
+        sim.add_sailfish(1)
+        self.assertEqual([f._handling_timer for f in sim.sailfish], [3.0, 0.0])
+        restarted = Simulation(SimConfig(num_sardines=0, num_sailfish=2, num_algae=0,
+                                         sailfish_capture_handling_time=3.0))
+        self.assertEqual([f._handling_timer for f in restarted.sailfish], [0.0, 0.0])
+
+    def test_live_changes(self):
+        """A longer setting applies from the next capture, a shorter one at once,
+        and zero ends handling.  No arguments; returns None."""
+        import dataclasses
+        sim = self._sim(sailfish_capture_handling_time=0.5)
+        fish = sim.sailfish[0]
+        self._step(sim)
+        for setting, expected in ((3.0, 0.5), (0.25, 0.25), (0.0, 0.0)):
+            with self.subTest(setting=setting):
+                sim.apply_config(dataclasses.replace(
+                    sim.config, sailfish_capture_handling_time=setting))
+                self.assertEqual(fish._handling_timer, expected)
+        self._step(sim)
+        self.assertEqual(fish.food_counter, 2.0)
+
+    # ── Capture ownership ─────────────────────────────────────────────
+
+    def test_contested_sardine(self):
+        """Two fish reach one sardine: unique ownership credits only the first in
+        update order; the original rule credits both.  No arguments; returns None."""
+        for handling, unique, credits in ((0.0, False, (1.0, 1.0)), (0.0, True, (1.0, 0.0)),
+                                          (0.5, False, (1.0, 0.0)), (0.5, True, (1.0, 0.0))):
+            for winner in (0, 1):
+                with self.subTest(handling=handling, unique=unique, winner=winner):
+                    sim = self._sim(sailfish=((100.0, 100.0), (120.0, 100.0)),
+                                    sardines=((110.0, 100.0),),
+                                    sailfish_capture_handling_time=handling,
+                                    sailfish_unique_capture_ownership=unique)
+                    if winner:
+                        sim.sailfish.reverse()
+                    self._step(sim)
+                    first, second = sim.sailfish
+                    self.assertEqual((first.food_counter, second.food_counter), credits)
+                    self.assertEqual((len(sim.sardines), sim.stats_sardines_eaten), (0, 1))
+                    self.assertEqual(sim.stats_contested_captures, 1)
+                    self.assertEqual(first._handling_timer, handling)
+                    self.assertEqual(second._handling_timer, 0.0)
+                    self.assertAlmostEqual(second.hunger_timer,
+                                           0.0 if credits[1] else self.DT)
+
+    def test_denied_fish_stays_eligible(self):
+        """The fish that lost a contested sardine can eat in the next step, and
+        does not search again in the same step.  No arguments; returns None."""
+        sim = self._sim(sailfish=((100.0, 100.0), (120.0, 100.0)),
+                        sardines=((110.0, 100.0),) * 2, sailfish_capture_handling_time=0.5)
+        self._step(sim)
+        self.assertEqual([f.food_counter for f in sim.sailfish], [1.0, 0.0])
+        self._step(sim)
+        self.assertEqual([f.food_counter for f in sim.sailfish], [1.0, 1.0])
+
+    def test_sardine_that_starved_in_the_same_step(self):
+        """Unique ownership gives no food for a sardine that has just starved.
+
+        The original rule still does.  No arguments; returns None.
+        """
+        for unique in (False, True):
+            with self.subTest(unique=unique):
+                sim = self._sim(sardines=((110.0, 100.0), (900.0, 600.0)),
+                                sardine_starvation_time=10.0,
+                                sailfish_unique_capture_ownership=unique)
+                sim.sardines[0].hunger_timer = 11.0
+                self._step(sim)
+                self.assertEqual(sim.stats_sardine_starvations, 1)
+                self.assertEqual(sim.sailfish[0].food_counter, 0.0 if unique else 1.0)
+
+    # ── Other systems ─────────────────────────────────────────────────
+
+    def test_blocked_contact_does_not_postpone_starvation(self):
+        """A fish with prey in reach starves at its normal time after its last
+        credited capture.  No arguments; returns None."""
+        sim = self._sim(sailfish_capture_handling_time=1.0, sailfish_starvation_time=0.5,
+                        sailfish_starvation_enabled=True)
+        self._step(sim, 1 + 29)
+        self.assertEqual(len(sim.sailfish), 1)
+        self._step(sim, 3)
+        self.assertEqual((len(sim.sailfish), sim.stats_sailfish_starvations), (0, 1))
+
+    def test_reproduction_counts_credited_captures_only(self):
+        """Offspring appear after the second credited capture and can eat at once.
+
+        No arguments; returns None.
+        """
+        sim = self._sim(sardines=((110.0, 100.0),) * 6, sailfish_capture_handling_time=0.1,
+                        sailfish_reproduction_enabled=True, sailfish_eat_threshold=2)
+        self._step(sim, 6)
+        self.assertEqual(len(sim.sailfish), 1)
+        self._step(sim)
+        self.assertEqual(len(sim.sailfish), 2)
+        parent, child = sim.sailfish
+        self.assertEqual((parent._handling_timer, child._handling_timer), (0.1, 0.0))
+        child.position[:] = 110.0, 110.0
+        self._step(sim)
+        self.assertEqual((parent.food_counter, child.food_counter), (0.0, 1.0))
+
+    def test_sitting_on_a_blocked_sardine_stays_finite(self):
+        """A fish exactly on a sardine that it cannot eat keeps finite motion.
+
+        No arguments; returns None.
+        """
+        sim = self._sim(sardines=((100.0, 100.0),) * 2, sailfish_capture_handling_time=0.5,
+                        sailfish_target_acquire_radius=100.0, sailfish_min_speed=20.0)
+        for _ in range(20):
+            sim.update(self.DT)
+            fish = sim.sailfish[0]
+            self.assertTrue(np.isfinite([*fish.position, *fish.velocity]).all())
+
+    def _school_run(self, steps, backend=None, **overrides):
+        """Run a moving school of 600 sardines with eight sailfish.
+
+        Args:
+            steps: Number of steps of DT seconds.
+            backend: Sardine force backend for the GPU path; None uses the CPU.
+            **overrides: SimConfig fields that replace the defaults used here.
+
+        Returns:
+            A list with one entry per step: (positions and velocities of all
+            fish as bytes, food per sailfish, live sardines, sardines eaten).
+        """
+        cfg = SimConfig(**{**dict(
+            window_width=700, window_height=500, num_sardines=600, num_sailfish=8,
+            num_algae=0, algae_respawn_rate=0.0, sardine_use_gpu=backend is not None,
+            sardine_starvation_time=0.0, sailfish_starvation_enabled=False,
+            sailfish_reproduction_enabled=False, sailfish_baitball_enabled=False,
+        ), **overrides})
+        import random
+        random.seed(7)
+        np.random.seed(7)
+        sim = Simulation(cfg)
+        rng = np.random.default_rng(7)
+        for boid in (*sim.sardines, *sim.sailfish):
+            boid.position[:] = rng.uniform((0, 0), (700, 500))
+            boid.velocity[:] = rng.uniform(-40, 40, 2)
+        if backend is not None:
+            sim._gpu_backend, sim._gpu_init_tried = backend, True
+        random.seed(7)
+        np.random.seed(7)
+        log = []
+        for _ in range(steps):
+            sim.update(self.DT)
+            log.append((b"".join(b.position.tobytes() + b.velocity.tobytes()
+                                 for b in (*sim.sailfish, *sim.sardines)),
+                        tuple(f.food_counter for f in sim.sailfish),
+                        len(sim.sardines), sim.stats_sardines_eaten))
+        return log
+
+    def test_movement_is_unchanged_until_a_capture_is_blocked(self):
+        """With and without a handling time, every fish moves identically up to
+        the first step in which the set of captured sardines differs.
+
+        No arguments; returns None.
+        """
+        free = self._school_run(90, sailfish_unique_capture_ownership=True)
+        held = self._school_run(90, sailfish_capture_handling_time=3.0)
+        split = next(k for k in range(90) if free[k][1] != held[k][1])
+        self.assertGreater(split, 0)
+        self.assertGreater(sum(held[split][1]), 0)      # fish were handling by then
+        self.assertEqual(free[:split], held[:split])
+        # Movement in the step of the split is also identical: eating comes last.
+        sailfish_bytes = 8 * 4 * 8                      # fish x values x bytes
+        self.assertEqual(free[split][0][:sailfish_bytes], held[split][0][:sailfish_bytes])
+
+    def test_accounting_on_both_force_paths(self):
+        """On the CPU and GPU paths, each captured sardine is credited once, and
+        no fish captures twice within the handling time.
+
+        The GPU case is skipped when no backend is available.  No arguments;
+        returns None.
+        """
+        from sim.sardine_gpu import try_create_backend
+        for path in ("cpu", "gpu"):
+            with self.subTest(path=path):
+                backend = try_create_backend() if path == "gpu" else None
+                if path == "gpu" and backend is None:
+                    self.skipTest("GPU backend unavailable")
+                log = self._school_run(150, backend, sailfish_capture_handling_time=0.5)
+                food = np.array([entry[1] for entry in log])
+                self.assertGreater(food[-1].sum(), 8)
+                for row, (_, _, alive, eaten) in zip(food, log):
+                    self.assertEqual(row.sum(), eaten)
+                    self.assertEqual(alive, 600 - eaten)
+                for fish in range(8):
+                    gaps = np.diff(np.flatnonzero(np.diff(food[:, fish], prepend=0.0)))
+                    self.assertTrue((gaps >= 30).all(), gaps)
+
+
 # ── Stage 8.8: sailfish reproduction ─────────────────────────────────────────
 
 def _make_sailfish_reproduction_sim(

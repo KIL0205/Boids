@@ -43,7 +43,7 @@ import pathlib
 import typing
 from typing import Any
 
-from config.config import SimConfig
+from config.config import SimConfig, validate_capture_handling_time
 
 # Override file lives at the project root (one level up from this package).
 OVERRIDE_FILE = pathlib.Path(__file__).parent.parent / "boids_overrides.json"
@@ -218,6 +218,14 @@ def load_overrides() -> dict[str, Any]:
             continue
         if key == "sailfish_color_mode" and coerced not in _VALID_SAILFISH_MODES:
             continue
+
+        # SimConfig raises on an invalid handling time.  Drop it here so that a
+        # hand-edited file still starts with the default (0.0, disabled).
+        if key == "sailfish_capture_handling_time":
+            try:
+                validate_capture_handling_time(coerced)
+            except ValueError:
+                continue
 
         # Don't overwrite an already-migrated value with a stale one.
         if key not in result:

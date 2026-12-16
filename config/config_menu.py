@@ -43,6 +43,7 @@ _HEADER_H:  int = 28    # title bar height (px)
 _FOOTER_H:  int = 22    # footer hint strip height (px)
 _ROW_H:     int = 22    # height of each parameter row (px)
 _PAD_V:     int = 8     # vertical padding above and below the row list
+_HELP_H:    int = 86    # height of the explanation box below the panel (px)
 _FONT: list[str] = ["Menlo", "Consolas", "Courier New"]
 _FONT_SZ:   int = 13
 
@@ -90,6 +91,8 @@ class _MenuItem:
     coarse:  float  # Shift step (typically 10 × fine step)
     min_val: float  # inclusive lower bound
     max_val: float  # inclusive upper bound
+    decimals: int | None = None  # fixed decimals shown; None = automatic
+    help_text: str = ""          # shown below the panel while the row is selected
 
 
 @dataclasses.dataclass(frozen=True)
@@ -300,6 +303,11 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     _MenuItem("Sardine max",     "sardine_max_count",       100.0, 200.0,   0.0, 10000.0),
     # Sailfish
     _MenuItem("Sailfish eat r",  "sailfish_eat_radius",      1.0,   5.0,  10.0,   80.0),
+    _MenuItem("Capture handling", "sailfish_capture_handling_time", 0.05, 0.5, 0.0, 5.0,
+              decimals=2,
+              help_text="Capture handling time (s): after a successful capture, "
+                        "that sailfish cannot capture again for this long. "
+                        "It keeps hunting. 0 = off."),
     _MenuItem("Sailfish repro",  "sailfish_eat_threshold",   1.0,   5.0,   0.0,   75.0),
     _MenuItem("Sailfish starve", "sailfish_starvation_time", 1.0,  30.0,   0.0,  600.0),
     _MenuItem("Sailfish max",    "sailfish_max_count",       1.0,   5.0,   0.0,  200.0),
@@ -336,11 +344,22 @@ _NUM_ROWS: int = len(_ROWS)
 
 # ── Helpers ───────────────────────────────────────────────────────────────
 
-def _fmt_value(val: object) -> str:
-    """Format a SimConfig value for display in the menu."""
+def _fmt_value(val: object, decimals: int | None = None) -> str:
+    """Format a SimConfig value for display in the menu.
+
+    Args:
+        val: Config value of any supported field type.
+        decimals: Fixed number of decimals for a float.  None shows two
+            decimals below 1.0 and one decimal from 1.0 up.
+
+    Returns:
+        The display string.  The function has no side effects.
+    """
     if isinstance(val, bool):
         return "ON" if val else "OFF"
     if isinstance(val, float):
+        if decimals is not None:
+            return f"{val:.{decimals}f}"
         # Show 2 decimal places for values < 1 so 0.04 isn't just "0.0".
         return f"{val:.2f}" if val < 1.0 else f"{val:.1f}"
     return str(val)
@@ -369,8 +388,20 @@ def _row_text(
             "[S/Ret]"                                       # idle     (7 chars)
         )
         return f"{prefix}{item.label:<16}{val_str:>8}"
-    val_str = _fmt_value(getattr(cfg, item.field))
+    val_str = _fmt_value(getattr(cfg, item.field), getattr(item, "decimals", None))
     return f"{prefix}{item.label:<16}{val_str:>8}"
+
+
+def _help_text(item: "_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow") -> str:
+    """Return the explanation of a row, or "" when it has none.
+
+    Args:
+        item: Any menu row.  Only ``_MenuItem`` rows can carry an explanation.
+
+    Returns:
+        The text for the box below the panel.  The function has no side effects.
+    """
+    return item.help_text if isinstance(item, _MenuItem) else ""
 
 
 def _footer_text(item: "_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow") -> str:
@@ -425,6 +456,8 @@ class ConfigMenu:
         self._sel_bar:    pyglet.shapes.Rectangle | None = None
         self._hdr_label:  pyglet.text.Label | None = None
         self._ftr_label:  pyglet.text.Label | None = None
+        self._help_bg:    pyglet.shapes.Rectangle | None = None
+        self._help_label: pyglet.text.Label | None = None
         self._row_labels: list[pyglet.text.Label] = []
 
         self._build(window.width, window.height)
@@ -465,6 +498,7 @@ class ConfigMenu:
             self._bg, self._hdr_bg, self._ftr_bg,
             self._cursor_bar, self._sel_bar,
             self._hdr_label, self._ftr_label,
+            self._help_bg, self._help_label,
         ):
             if obj is not None:
                 obj.delete()
@@ -474,6 +508,7 @@ class ConfigMenu:
         self._bg = self._hdr_bg = self._ftr_bg = None
         self._cursor_bar = self._sel_bar = None
         self._hdr_label  = self._ftr_label = None
+        self._help_bg    = self._help_label = None
 
     def _build(self, win_w: int, win_h: int) -> None:
         """Allocate all shapes and labels for the given window dimensions."""
@@ -536,6 +571,26 @@ class ConfigMenu:
             y=py + _FOOTER_H // 2,
             anchor_y="center",
             color=_C_FTR_TEXT,
+        )
+
+        # ── Explanation box ────────────────────────────────────────────
+        # Sits directly below the panel and is drawn only for a selected row
+        # with help text.  A very short window clamps it to the bottom edge.
+        help_y = max(0, py - _HELP_H)
+        self._help_bg = pyglet.shapes.Rectangle(
+            px, help_y, _PANEL_W, _HELP_H, color=_C_FTR_RGB,
+        )
+        self._help_bg.opacity = _C_HDR_ALPHA
+        self._help_label = pyglet.text.Label(
+            _help_text(_ROWS[self._selected]),
+            font_name=_FONT,
+            font_size=10,
+            x=px + 10,
+            y=help_y + _HELP_H - 6,
+            width=_PANEL_W - 20,
+            multiline=True,
+            anchor_y="top",
+            color=_C_HDR_TEXT,
         )
 
         # ── Row labels ──────────────────────────────────────────────────
@@ -637,6 +692,7 @@ class ConfigMenu:
         else:
             scroll_hint = ""
         self._ftr_label.text = row_hint + scroll_hint
+        self._help_label.text = _help_text(_ROWS[self._selected])
 
         # Row labels — update text, colour, and y position (scroll may shift rows)
         for i, item in enumerate(_ROWS):
@@ -761,6 +817,9 @@ class ConfigMenu:
         for lbl in self._row_labels:
             lbl.draw()
         self._ftr_label.draw()
+        if self._help_label.text:
+            self._help_bg.draw()
+            self._help_label.draw()
 
     # ── Private helpers ───────────────────────────────────────────────
 

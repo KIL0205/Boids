@@ -26,7 +26,28 @@ session, use the in-app Save (S key) to write the current state back to
 ``boids_overrides.json`` so the two files stay synchronized.
 """
 
+import math
 from dataclasses import dataclass
+
+
+def validate_capture_handling_time(seconds: float) -> None:
+    """Check a value for ``SimConfig.sailfish_capture_handling_time``.
+
+    Args:
+        seconds: Proposed handling time in simulated seconds.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        ValueError: If *seconds* is negative, infinite, or not a number (NaN).
+        TypeError: If *seconds* is not a real number.
+    """
+    if not math.isfinite(seconds) or seconds < 0.0:
+        raise ValueError(
+            "sailfish_capture_handling_time must be finite and >= 0, "
+            f"got {seconds!r}"
+        )
 
 
 @dataclass(frozen=True)
@@ -1186,6 +1207,31 @@ class SimConfig:
     # eating trivially easy and can wipe out schools too quickly.
     sailfish_eat_radius: float = 25.0
 
+    # Capture handling time (simulated seconds).  After a sailfish is credited
+    # with a sardine it cannot capture another until this time has passed.
+    # Only eating is blocked: steering, targeting, bursts, recovery, and the
+    # fear it causes in sardines continue unchanged.  It is independent of
+    # sailfish_recovery_duration, which follows a burst and changes movement.
+    # 0.0 disables the mechanism and reproduces the original behaviour exactly.
+    # The next capture is possible in the first step at which the full time has
+    # passed, so the effective duration is rounded up to whole steps.
+    # Must be finite and >= 0 (checked in __post_init__).  No handling time has
+    # been measured for sailfish, so every positive value is exploratory.
+    # Live changes: a longer value applies from the next capture; a shorter
+    # value also shortens timers that are already running.
+    # Interaction: a positive value always enforces unique capture ownership.
+    sailfish_capture_handling_time: float = 0.0
+
+    # Unique capture ownership.  In the original rule, two sailfish that reach
+    # the same sardine in one step are both credited with it, although it is
+    # removed once.  When True, only the first sailfish in update order is
+    # credited; the other gets no food, no hunger reset, and no handling time,
+    # and does not look for another sardine in that step.
+    # False exists only to reproduce historical results exactly; double credit
+    # is not a desired behaviour.  The setting can be used without a handling
+    # time, so that the correction can be evaluated on its own.
+    sailfish_unique_capture_ownership: bool = False
+
     # How long (seconds) a sailfish can go without eating before it dies.
     # Apex predators need a longer runway than sardines (sardines starve in
     # 30 s; sailfish in 14 s at default — tuned for the active override
@@ -1356,6 +1402,19 @@ class SimConfig:
     # Lower values favour quality; higher values favour performance.
     # Default 3 gives ~67% reduction in baitball detection cost.
     baitball_detect_interval: int = 3
+
+    def __post_init__(self) -> None:
+        """Reject values that no code path can interpret safely.
+
+        Runs after every construction, including ``dataclasses.replace()``, so
+        the check does not depend on menu limits.  No arguments or side effects;
+        returns None.
+
+        Raises:
+            ValueError: If ``sailfish_capture_handling_time`` is negative,
+                infinite, or NaN.
+        """
+        validate_capture_handling_time(self.sailfish_capture_handling_time)
 
 
 # Module-level default instance — import this everywhere.

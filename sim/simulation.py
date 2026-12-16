@@ -29,6 +29,9 @@ from sim.spatial_hash import SpatialHash
 if TYPE_CHECKING:
     from sim.boid import Boid
 
+# A capture handling timer with no more than this left (seconds) has expired.
+_HANDLING_TIMER_EPS: float = 1e-9
+
 
 class _MouseStimulus:
     """Shared mutable container for the mouse-as-predator stimulus.
@@ -169,6 +172,15 @@ class Simulation:
         # spending too much time in non-hunting states; watch for starvation
         # spikes if this is high while sardine density is also high.
         self.stats_eat_blocked_by_state: int = 0
+
+        # Count of sailfish-steps in a hunting state during which a running
+        # handling timer blocked eating, whether or not a sardine was in reach.
+        self.stats_eat_blocked_by_handling: int = 0
+
+        # Count of captures of a sardine that another sailfish had already
+        # taken in the same step.  Under the original rule each one is a
+        # duplicate food credit; with unique capture ownership it is denied.
+        self.stats_contested_captures: int = 0
 
         # ── Algae respawn side-channel ─────────────────────────────────
         # New Algae objects spawned by the respawn pass this frame.
@@ -586,6 +598,15 @@ class Simulation:
             for sf in self.sailfish:
                 sf.hunger_timer += dt
                 sf.age += dt
+                # Capture handling time.  It runs here, before the eating pass
+                # that sets it, so a new timer is never shortened by the step of
+                # its own capture.  The tolerance absorbs the rounding residue of
+                # repeated subtraction, which would otherwise add one step to
+                # durations such as 0.1 s at 60 steps per second.
+                if sf._handling_timer > 0.0:
+                    sf._handling_timer -= dt
+                    if sf._handling_timer <= _HANDLING_TIMER_EPS:
+                        sf._handling_timer = 0.0
                 # Decrement individual-target lock timer (counts down to 0, then lock releases).
                 if sf._target_lock_timer > 0.0:
                     sf._target_lock_timer = max(0.0, sf._target_lock_timer - dt)
@@ -667,6 +688,15 @@ class Simulation:
         # occurred under the old stateless rule but is now gated out.  Check
         # this counter via HUD timing or benchmark --verbose to monitor
         # whether the gate is causing meaningful starvation pressure.
+        #
+        # Capture handling time (sailfish_capture_handling_time > 0): a sailfish
+        # credited with a capture cannot eat again until its timer has run out.
+        # A blocked sailfish is skipped before the search, so prey, food,
+        # hunger, and timers stay as they are.
+        #
+        # Capture ownership: sailfish are served in list order.  The original
+        # rule also credits later sailfish that reach an already taken sardine.
+        # Unique ownership denies them before any side effect is applied.
         _EATING_STATES: frozenset[str] = frozenset({
             "track_school",
             "orbit_baitball",
@@ -676,17 +706,31 @@ class Simulation:
         })
         if self.sailfish and self.sardines:
             eat_r = self.config.sailfish_eat_radius
+            handling_time = self.config.sailfish_capture_handling_time
+            unique_ownership = (
+                self.config.sailfish_unique_capture_ownership or handling_time > 0.0
+            )
             to_remove: set = set()
             for sf in self.sailfish:
                 if sf.state not in _EATING_STATES:
                     # Non-hunting state: skip eating; count the block for diagnostics.
                     self.stats_eat_blocked_by_state += 1
                     continue
+                if sf._handling_timer > 0.0:
+                    self.stats_eat_blocked_by_handling += 1
+                    continue
                 prey = self._grid.query_first(sf, eat_r)  # one kill per sailfish per tick
                 if prey is not None:
+                    if prey in to_remove:
+                        self.stats_contested_captures += 1
+                    # is_alive is False for a sardine that starved in this step;
+                    # it is still in the grid but was already removed.
+                    if unique_ownership and (prey in to_remove or not prey.is_alive):
+                        continue
                     to_remove.add(prey)
                     sf.food_counter += 1
                     sf.hunger_timer = 0.0
+                    sf._handling_timer = handling_time
             if to_remove:
                 self._sardines_eaten_ids.update(map(id, to_remove))
                 for _s in to_remove:
@@ -1774,6 +1818,11 @@ class Simulation:
         config fields.  Does not touch world dimensions or reallocate agents
         (use ``resize()`` for geometry changes).
 
+        Target lock, burst, and baitball timers are cleared.  A running capture
+        handling timer continues, limited to the new
+        ``sailfish_capture_handling_time``: a longer setting applies from the
+        next capture, a shorter one at once, and 0.0 ends handling.
+
         Parameters
         ----------
         new_config:
@@ -1828,6 +1877,12 @@ class Simulation:
             agent._orbit_timer = 0.0
             agent._orbit_patience_goal = 0.0
             agent._pending_group_strike_trigger = False
+            # The handling timer survives menu edits, unlike the timers above.
+            # It is only shortened, so that no fish waits longer than the new
+            # setting allows; 0.0 makes every fish eligible at once.
+            agent._handling_timer = min(
+                agent._handling_timer, new_config.sailfish_capture_handling_time
+            )
             agent._pending_group_strike_kind = ""
             # Reset proto-collaboration state; per-fish random orbit vars are
             # intentionally preserved across config changes.

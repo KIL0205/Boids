@@ -295,8 +295,13 @@ class Sailfish(Boid):
         # _recovery_timer:    seconds remaining in RECOVER state; decremented
         #   by Simulation; reaching 0 triggers next-state selection.
         # _dt:                dt cached in update() for use in _compute_forces.
+        # _handling_timer:    seconds until this fish may capture again after a
+        #   credited capture; set and decremented by Simulation in every state.
+        #   It blocks eating only and is independent of _recovery_timer.  A new
+        #   fish starts at 0.0, so it can capture at once.
         self._no_sardines_timer: float = 0.0
         self._recovery_timer:    float = 0.0
+        self._handling_timer:    float = 0.0
         self._dt:                float = 1.0 / 60.0
 
         # ── Ecology ───────────────────────────────────────────────────

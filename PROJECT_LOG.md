@@ -17,6 +17,21 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-15: Capture handling time and unique capture ownership (rules-based sailfish).
+  Why: a sailfish could capture one sardine in every simulation step, and two sailfish could both be credited with the same sardine. Both settings are off by default, so default behavior is unchanged.
+  What changed:
+
+  1. **Two config fields** — [config/config.py](config/config.py):
+     - `sailfish_capture_handling_time: float = 0.0`: simulated seconds after a credited capture during which the same sailfish cannot capture again. Only eating is blocked. Must be finite and >= 0; `SimConfig.__post_init__` raises `ValueError` otherwise.
+     - `sailfish_unique_capture_ownership: bool = False`: only the first sailfish in update order is credited with a contested sardine. A positive handling time always enforces it. `False` exists to reproduce historical results.
+  2. **Settings file** — [config/config_io.py](config/config_io.py): an invalid saved handling time is dropped, so the default applies.
+  3. **Timer and eating pass** — [sim/sailfish.py](sim/sailfish.py), [sim/simulation.py](sim/simulation.py): per-fish `_handling_timer`, counted down in every state before the eating pass. The next capture is possible in the first step at which the full time has passed. A blocked or denied sailfish is skipped before any side effect. New counters: `stats_eat_blocked_by_handling`, `stats_contested_captures`.
+  4. **Live changes** — `Simulation.apply_config()`: a longer setting applies from the next capture, a shorter one also shortens running timers, and 0 ends handling.
+  5. **Menu** — [config/config_menu.py](config/config_menu.py): row "Capture handling" in ECOLOGY (0.00–5.00 s, step 0.05, Shift 0.50). Menu rows can now set fixed decimals and an explanation, which is shown below the panel while the row is selected.
+  6. **Tests** — [tests/tests.py](tests/tests.py): `TestSailfishCaptureHandling` (22 tests).
+
+  Verification: full suite `python -m unittest tests.tests` → **332/332 pass**. With both settings off, per-step state hashes match commit `52eb35a` on the CPU and GPU prey-force paths, with and without births and deaths.
+
 - 2026-05-08: Full project cleanup, consistency pass, and documentation maintenance.
   Why: follow-up after sailfish hunting refactor, ecology tightening, sleep-prevention addition, and starvation renderer fix to eliminate drift between config, UI, comments, and runtime behavior.
   What changed:
@@ -571,6 +586,8 @@ Sailfish:
 - BURST_ATTACK: same interception at burst speed/force multipliers. Transitions to RECOVER when burst timer expires.
 - BAITBALL_STRIKE: high-speed center pass-through across baitball. Used as one deliberate strike mode after orbit patience.
 - RECOVER: post-burst/strike recovery; exits to ORBIT_BAITBALL when baitball context remains valid, otherwise to TRACK_SCHOOL/TARGET_LOCK.
+- Capture handling time (`sailfish_capture_handling_time`, default 0 = off): after a credited capture the fish cannot capture again for this long. It keeps swimming, targeting, bursting, and scaring sardines. It is independent of RECOVER, which follows a burst and changes movement.
+- Capture ownership (`sailfish_unique_capture_ownership`, default off): when on, or when a handling time is set, a sardine reached by two sailfish in one step feeds only the first in update order. When off, both are credited (original rule).
 - Cooperative herding: each frame `simulation.py` detects dense sardine clusters (`_detect_baitballs`) and pushes `_BaitballInfo` to each sailfish. Sailfish in ORBIT_BAITBALL use stable slot assignment + orbit rotation to maintain distributed pressure.
 - All existing ecology (eating, hunger, starvation, reproduction, soft cap) is unchanged.
 - HUD shows per-state counts `[P# T# O# L# B# X# R#]` and baitball/orbit/strike debug counters at 4 Hz.
@@ -622,6 +639,8 @@ Runtime menu:
 - PERFORMANCE: frame timing HUD toggle, baitball detect interval, GPU sardine forces toggle.
 - POWER MANAGEMENT: prevent system sleep toggle.
 - Visible rows: 16, with scrolling indicators.
+- A row can carry an explanation (`_MenuItem.help_text`), shown below the panel while it is selected. Currently used by ECOLOGY → Capture handling.
+- `sailfish_unique_capture_ownership` has no menu row. Set it in [config/config.py](config/config.py) or [boids_overrides.json](boids_overrides.json).
 
 Sardine color controls in menu:
 - Color driver (velocity/age)
