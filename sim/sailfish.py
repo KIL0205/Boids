@@ -83,11 +83,66 @@ logging.getLogger("transitions").setLevel(logging.WARNING)
 
 _EPS2: float = 1e-18  # division-by-zero guard in separation force
 
+# Quick-reach preference (sailfish_target_reach_weight): how far ahead it looks,
+# and the moments it tests.  Coarser steps would miss brief near passes.
+_REACH_HORIZON: float = 4.0  # seconds
+_REACH_STEP: float = 0.02    # seconds
+_REACH_MOMENTS: np.ndarray = np.arange(0.0, _REACH_HORIZON + 0.5 * _REACH_STEP, _REACH_STEP)
+
 _DECISION_ISOLATED: str = "isolated_target"
 _DECISION_ORBIT: str = "baitball_orbit"
 _DECISION_STRIKE: str = "baitball_strike"
 _DECISION_COM: str = "track_com"
 _DECISION_NONE: str = "no_target"
+
+
+def _reach_times(
+    offsets: np.ndarray,
+    drifts: np.ndarray,
+    eat_radius: float,
+    max_force: float,
+) -> np.ndarray:
+    """Return how soon a fish could have each sardine within eating range.
+
+    The answer is the smallest t with
+
+        |offset + drift * t|  <=  eat_radius + max_force * t^2 / 2 ,
+
+    that is, if sardine and fish kept their velocity and the fish added max_force
+    in the best direction.  It looks at present positions and velocities only.
+    Distance, closing speed, and the turn needed all enter through it.
+
+    It is meant for comparing sardines, not for forecasting.  Fleeing sardines turn,
+    the fish's speed cap is ignored, and in pursuit a fish steers with up to
+    max_force times weight_target_pursuit, more in a burst.
+
+    Args:
+        offsets: (n, 2) sardine position minus fish position, shortest way round
+            the world (pixels).
+        drifts: (n, 2) sardine velocity minus fish velocity (pixels/second).
+        eat_radius: Eating range (pixels).
+        max_force: Steering acceleration (pixels/second^2).
+
+    Returns:
+        (n,) seconds from 0 (already in range) to _REACH_HORIZON (not reachable
+        sooner).  Moments are tested every _REACH_STEP, with a linear estimate in
+        between.  Finite for all finite input; nothing is divided by a speed or a
+        distance.  The function has no side effects.
+    """
+    t = _REACH_MOMENTS
+    gaps = (
+        np.hypot(offsets[:, :1] + drifts[:, :1] * t, offsets[:, 1:] + drifts[:, 1:] * t)
+        - eat_radius - 0.5 * max_force * t ** 2
+    )
+    within = gaps <= 0.0
+    first = within.argmax(axis=1)            # 0 also where no moment qualifies
+    rows = np.arange(len(gaps))
+    after = gaps[rows, first]
+    before = gaps[rows, np.maximum(first - 1, 0)]
+    times = np.where(within[:, 0], 0.0, _REACH_HORIZON)
+    late = first > 0                         # here before > 0 >= after
+    times[late] = t[first[late]] - _REACH_STEP * after[late] / (after[late] - before[late])
+    return times
 
 
 @dataclass(frozen=True)
@@ -818,7 +873,17 @@ class Sailfish(Boid):
                         continue
                     k = id(ot)
                     shared_counts[k] = shared_counts.get(k, 0) + 1
-            for dx, dy, d2, s in candidates:
+            # Optional preference for sardines within quick reach.  Not while this
+            # fish is handling a capture, because it could not eat on arrival, and
+            # not near a baitball, whose score is compared with these scores below.
+            quick_reach = None
+            if (
+                cfg.sailfish_target_reach_weight > 0.0
+                and self._handling_timer <= 0.0
+                and baitball is None
+            ):
+                quick_reach = self._quick_reach_scores(candidates)
+            for i, (dx, dy, d2, s) in enumerate(candidates):
                 score = self._score_individual_candidate(
                     sardine=s,
                     dx=dx,
@@ -830,6 +895,8 @@ class Sailfish(Boid):
                     hunger=hunger,
                     shared_count=shared_counts.get(id(s), 0),
                 )
+                if quick_reach is not None:
+                    score += quick_reach[i]
                 if score > best_individual_score:
                     best_individual_score = score
                     best_s = s
@@ -917,6 +984,31 @@ class Sailfish(Boid):
             + cfg.sailfish_target_hunger_weight * hunger
             - cfg.sailfish_target_shared_penalty_weight * shared_count
         )
+
+    def _quick_reach_scores(
+        self, candidates: list[tuple[float, float, float, object]]
+    ) -> list[float]:
+        """Return the score added to each candidate for being within quick reach.
+
+        Args:
+            candidates: At least one (dx, dy, squared distance, sardine), relative
+                to this fish.
+
+        Returns:
+            One number per candidate: the full weight for a sardine already within
+            eating range, falling evenly to 0 at _REACH_HORIZON.  The function has
+            no side effects.
+        """
+        cfg = self._config
+        vx = float(self.velocity[0])
+        vy = float(self.velocity[1])
+        times = _reach_times(
+            np.array([(dx, dy) for dx, dy, _, _ in candidates]),
+            np.array([(s._gvx - vx, s._gvy - vy) for _, _, _, s in candidates]),
+            cfg.sailfish_eat_radius,
+            cfg.sailfish_max_force,
+        )
+        return (cfg.sailfish_target_reach_weight * (1.0 - times / _REACH_HORIZON)).tolist()
 
     def _score_baitball_choice(self, baitball: "_BaitballInfo", hunger: float) -> float:
         """Score whether cooperative baitball pressure is preferable."""

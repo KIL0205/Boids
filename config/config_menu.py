@@ -208,6 +208,10 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     _MenuItem("Tgt edge wt",     "sailfish_target_edge_weight",    0.1,  0.5,  0.0,   5.0),
     _MenuItem("Tgt hunger wt",   "sailfish_target_hunger_weight",  0.05, 0.2,  0.0,   3.0),
     _MenuItem("Tgt shared pen",  "sailfish_target_shared_penalty_weight", 0.1, 0.5, 0.0, 5.0),
+    _MenuItem("Tgt reach wt",    "sailfish_target_reach_weight",   0.1,  0.5,  0.0,   5.0,
+              help_text="Preference for sardines the fish can be at soon, given "
+                        "its speed and heading. Counts only while it may eat, "
+                        "not near a baitball. 0 = off."),
     _MenuItem("Tgt decision m",  "sailfish_target_decision_margin", 0.02, 0.1, 0.0, 2.0),
     # School-pressure / orbit bias (activates when no target, school dense)
     _MenuItem("Pressure str",    "sailfish_school_pressure_strength",        0.1, 0.5, 0.0, 5.0),

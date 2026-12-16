@@ -157,3 +157,5 @@ boids_overrides.json
 # Snapshot / replay files if added in a future phase
 *.snapshot
 *.replay
+
+experiments/

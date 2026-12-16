@@ -70,6 +70,27 @@ def validate_handling_speed_mult(mult: float) -> None:
         )
 
 
+def validate_target_reach_weight(weight: float) -> None:
+    """Check a value for ``SimConfig.sailfish_target_reach_weight``.
+
+    Args:
+        weight: Proposed score weight (dimensionless).
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *weight* is not a real number, or is a bool.
+        ValueError: If *weight* is NaN, infinite, below 0, or above 5.
+    """
+    if isinstance(weight, bool) or not isinstance(weight, numbers.Real):
+        raise TypeError(f"sailfish_target_reach_weight must be a number, got {weight!r}")
+    if not 0.0 <= weight <= 5.0:                                         # rejects NaN too
+        raise ValueError(
+            f"sailfish_target_reach_weight must be >= 0 and <= 5, got {weight!r}"
+        )
+
+
 # Allowed range of each numeric energy setting: smallest value, whether it is
 # itself allowed, and largest value.  The upper bound of 1e6 units is far beyond any
 # sensible reserve; it keeps single steps from vanishing in rounding.
@@ -1007,6 +1028,23 @@ class SimConfig:
     # edge fish when alternatives exist.
     sailfish_target_shared_penalty_weight: float = 1.1
 
+    # Quick-reach score weight.  Prefers sardines the fish can be at soon, given
+    # its present speed and heading:
+    #     score += weight * (1 - reach_time / 4 s)
+    # reach_time is the first moment, at most 4 s ahead, at which the sardine could
+    # be within sailfish_eat_radius if both kept their velocity and the fish added
+    # sailfish_max_force in the best direction (_reach_times() in sim/sailfish.py).
+    # It is a rule of thumb, not a forecast: sardines turn while they flee.
+    # Only ranks the candidates; which sardines can be chosen, the lock, and all
+    # other rules stay as they are.  Counts only when the fish may eat at once (no
+    # handling time left) and no baitball is being tracked, because baitball
+    # hunting compares target scores with another score.
+    # 0.0 disables the mechanism and reproduces the original choices exactly.
+    # Must be >= 0 and <= 5 (checked in __post_init__).  Every positive value is
+    # exploratory; 2.0 is the value under test.  Live changes act on the next
+    # choice; like every live change, they also release the present targets.
+    sailfish_target_reach_weight: float = 0.0
+
     # Minimum score advantage required for baitball orbit/pressure to win
     # over isolated-target lock in query_hunting_target().
     sailfish_target_decision_margin: float = 0.18
@@ -1547,12 +1585,14 @@ class SimConfig:
         Raises:
             ValueError: If ``sailfish_capture_handling_time`` is negative,
                 infinite, or NaN, if ``sailfish_handling_speed_mult`` is not
-                above 0 and at most 1, if an energy setting is out of range, or
-                if the energy marks do not fit together.
+                above 0 and at most 1, if ``sailfish_target_reach_weight`` is not
+                between 0 and 5, if an energy setting is out of range, or if the
+                energy marks do not fit together.
             TypeError: If one of these settings has the wrong type.
         """
         validate_capture_handling_time(self.sailfish_capture_handling_time)
         validate_handling_speed_mult(self.sailfish_handling_speed_mult)
+        validate_target_reach_weight(self.sailfish_target_reach_weight)
         if not isinstance(self.sailfish_energy_enabled, bool):
             raise TypeError("sailfish_energy_enabled must be a bool, "
                             f"got {self.sailfish_energy_enabled!r}")

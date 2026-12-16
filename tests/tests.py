@@ -6884,6 +6884,435 @@ class TestSailfishTargetDecision(unittest.TestCase):
         self.assertEqual(decision.kind, "baitball_orbit")
 
 
+class TestSailfishQuickReach(unittest.TestCase):
+    """Check the optional preference for sardines within quick reach.
+
+    Scenes hold one or two sailfish and still or drifting sardines in a 1400 x 700
+    world.  Only the choice of a target is examined, unless a test says otherwise.
+    """
+
+    EAT, FORCE = 25.0, 120.0                    # pixels, pixels/second^2
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _scene(self, sardines, weight=2.0, fish=((700.0, 350.0, 250.0, 0.0),), handling=0.0,
+               **overrides):
+        """Build a world, fill its grids, and return (simulation, first sailfish).
+
+        Args:
+            sardines: Rows (x, y, vx, vy) in pixels and pixels/second.
+            weight: sailfish_target_reach_weight.
+            fish: Rows (x, y, vx, vy), one per sailfish.
+            handling: Handling time left of every sailfish (seconds).
+            **overrides: Further SimConfig fields.
+        """
+        from sim.sailfish import Sailfish
+        from sim.sardine import Sardine
+        cfg = SimConfig(**{**dict(
+            window_width=1400, window_height=700, num_sardines=0, num_sailfish=0, num_algae=0,
+            algae_respawn_rate=0.0, sardine_starvation_time=0.0, sardine_eat_threshold=0,
+            sailfish_reproduction_enabled=False, sailfish_starvation_enabled=False,
+            sailfish_baitball_enabled=False, sailfish_max_speed=250.0, sailfish_min_speed=80.0,
+            sailfish_max_force=self.FORCE, sailfish_eat_radius=self.EAT,
+            sailfish_target_acquire_radius=150.0, weight_noise=0.0, sardine_use_gpu=False,
+            sailfish_target_reach_weight=weight), **overrides})
+        sim = Simulation(cfg)
+        sim.sardines = [Sardine(*row, cfg, sim._grid, sim._sailfish_grid) for row in sardines]
+        sim.sailfish = [Sailfish(*row, cfg, sim._grid, sim._sailfish_grid) for row in fish]
+        for agent in sim.sailfish:
+            agent._handling_timer = handling
+        self._fill(sim)
+        return sim, sim.sailfish[0]
+
+    def _fill(self, sim):
+        """Put every agent into its grid, as Simulation.update() does first."""
+        sim._grid.clear()
+        sim._sailfish_grid.clear()
+        for agent in sim.sardines:
+            sim._grid.insert(agent)
+        for agent in sim.sailfish:
+            sim._sailfish_grid.insert(agent)
+
+    def _choice(self, sim, fish, baitball=None):
+        """Return the list position of the sardine *fish* would choose now, or None."""
+        seen = sim._grid.query(fish, sim.config.radius_sailfish_awareness)
+        target = fish.query_hunting_target(seen, baitball=baitball).target
+        return None if target is None else next(
+            i for i, s in enumerate(sim.sardines) if s is target)
+
+    def _times(self, offsets, drifts, **kwargs):
+        """Return sim.sailfish._reach_times() for lists of pairs."""
+        from sim.sailfish import _reach_times
+        return _reach_times(np.array(offsets, float), np.array(drifts, float),
+                            kwargs.get("eat", self.EAT), kwargs.get("force", self.FORCE))
+
+    def _exact(self, offset, drift):
+        """Return the reach time from the roots of the squared equation, at most 4 s."""
+        (x, y), (u, v), r, h = offset, drift, self.EAT, self.FORCE / 2
+        if math.hypot(x, y) <= r:
+            return 0.0
+        roots = np.roots([h * h, 0.0, 2 * r * h - u * u - v * v, -2 * (x * u + y * v),
+                          r * r - x * x - y * y])
+        real = [z.real for z in roots if abs(z.imag) < 1e-7 and 0.0 < z.real]
+        return min(min(real, default=4.0), 4.0)
+
+    def _reference(self, sim, fish, weight):
+        """Score every sardine a second way and return the best list position.
+
+        Written from the documentation, in plain loops and with its own wrap and its
+        own reach time (exact roots).  Returns (position, margin to the second best), with
+        margin 0 if a sardine only grazes the eating range (see the test of the roots).
+        """
+        cfg, (px, py), (vx, vy) = sim.config, map(float, fish.position), map(float, fish.velocity)
+
+        def short(d, size):
+            return min((d + k * size for k in (-1, 0, 1)), key=abs)
+
+        rel = [(short(float(s.position[0]) - px, 1400), short(float(s.position[1]) - py, 700))
+               for s in sim.sardines]
+        seen = [i for i, (x, y) in enumerate(rel) if math.hypot(x, y) <= 350.0]
+        mx, my = (sum(rel[i][k] for i in seen) / len(seen) for k in (0, 1))
+        scores, grazing = {}, False
+        for i in seen:
+            (x, y), s = rel[i], sim.sardines[i]
+            distance = math.hypot(x, y)
+            if distance > 150.0:
+                continue
+            u, v = map(float, s.velocity)
+            held = sum(other is not fish and other._target_sardine is s
+                       and math.hypot(short(float(other.position[0]) - px, 1400),
+                                      short(float(other.position[1]) - py, 700)) <= 150.0
+                       for other in sim.sailfish)
+            scores[i] = (
+                1.0 * (1 - (distance / 150.0) ** 2)
+                + 1.4 * min(math.hypot(x - mx, y - my) / 350.0, 1.0)
+                + 0.8 * (1 - min(math.hypot(u, v) / cfg.sardine_max_speed, 1.0) ** 2)
+                - 1.1 * held
+                + weight * (1 - self._exact((x, y), (u - vx, v - vy)) / 4.0))
+            grazing |= (self._times([(x, y)], [(u - vx, v - vy)])[0]
+                        - self._exact((x, y), (u - vx, v - vy)) > 2e-3)
+        order = sorted(scores, key=scores.get, reverse=True)
+        return order[0], 0.0 if grazing else scores[order[0]] - scores[order[1]]
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_default_is_off(self):
+        """The weight is 0 by default.  No arguments; returns None."""
+        self.assertEqual(SimConfig().sailfish_target_reach_weight, 0.0)
+
+    def test_invalid_weights_are_rejected(self):
+        """Wrong types, non-finite numbers, and values outside 0 to 5 raise.
+
+        No arguments; returns None.
+        """
+        import dataclasses
+        for bad in (-0.1, 5.01, math.nan, math.inf, -math.inf, 10 ** 400):
+            with self.subTest(value=str(bad)[:9]), self.assertRaises(ValueError):
+                dataclasses.replace(CONFIG, sailfish_target_reach_weight=bad)
+        for bad in (None, "2", True, [2.0]):
+            with self.subTest(value=bad), self.assertRaises(TypeError):
+                SimConfig(sailfish_target_reach_weight=bad)
+        for good in (0, 0.0, 2, 5.0, np.float64(1.5)):
+            self.assertEqual(
+                SimConfig(sailfish_target_reach_weight=good).sailfish_target_reach_weight, good)
+
+    def test_saved_settings(self):
+        """A valid weight loads and saves; a bad or missing one gives the default.
+
+        Uses a temporary file, never the real boids_overrides.json.  No
+        arguments; returns None.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+        name = "sailfish_target_reach_weight"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, expected in (({}, 0.0), ({name: 2}, 2.0), ({name: 0.5}, 0.5),
+                                        ({name: -1}, 0.0), ({name: 9.0}, 0.0), ({name: "x"}, 0.0),
+                                        ({name: math.nan}, 0.0), ({name: 10 ** 400}, 0.0)):
+                    with self.subTest(saved=str(saved)[:50]):
+                        path.write_text(json.dumps(saved))
+                        loaded = SimConfig(**config_io.load_overrides())
+                        self.assertEqual(getattr(loaded, name), expected)
+                config_io.save_config(SimConfig(sailfish_target_reach_weight=1.7))
+                self.assertEqual(config_io.load_overrides()[name], 1.7)
+
+    def test_menu_row(self):
+        """The row exists, explains itself, and offers only valid values.
+
+        No arguments; returns None.
+        """
+        import config.config_menu as menu
+        row = next(r for r in menu._ROWS
+                   if getattr(r, "field", "") == "sailfish_target_reach_weight")
+        self.assertIn("0 = off", menu._help_text(row))
+        self.assertIn("only while it may eat", menu._help_text(row))
+        for value in (row.min_val, row.max_val):
+            SimConfig(sailfish_target_reach_weight=value)
+        self.assertEqual((row.min_val, row.max_val), (0.0, 5.0))
+
+    # ── Reach time ────────────────────────────────────────────────────
+
+    def test_reach_time_by_hand(self):
+        """Cases with a solution that can be worked out on paper.
+
+        No arguments; returns None.
+        """
+        ahead = (-250.0 + math.sqrt(250.0 ** 2 + 240.0 * 75.0)) / 120.0
+        behind = (250.0 + math.sqrt(250.0 ** 2 + 240.0 * 75.0)) / 120.0
+        cases = (
+            ("at the fish", (0, 0), (0, 0), 0.0), ("just in range", (25, 0), (90, 0), 0.0),
+            ("no relative motion", (0, 85), (0, 0), 1.0),            # 60 px in 1 s
+            ("no relative motion, far", (265, 0), (0, 0), 2.0),
+            ("still, 100 px ahead at 250 px/s", (100, 0), (-250, 0), ahead),
+            ("still, 100 px behind at 250 px/s", (-100, 0), (-250, 0), min(behind, 4.0)),
+            ("swims along at the same speed", (0, -85), (0, 0), 1.0),
+            ("out of reach within 4 s", (900, 0), (200, 0), 4.0),
+            ("almost no relative motion", (0, 85), (1e-12, -1e-12), 1.0),
+        )
+        found = self._times([c[1] for c in cases], [c[2] for c in cases])
+        for (name, _, _, expected), time in zip(cases, found):
+            with self.subTest(name):
+                self.assertAlmostEqual(time, expected, delta=2e-4)
+
+    def test_reach_time_matches_the_exact_roots(self):
+        """Random cases agree with the roots of the equation.  A sardine that only grazes
+        the eating range between two tested moments may be missed, but this is rare.
+
+        No arguments; returns None.
+        """
+        rng = np.random.default_rng(5)
+        offsets = rng.uniform(-150, 150, (4000, 2))
+        drifts = rng.uniform(-400, 400, (4000, 2))
+        found = self._times(offsets, drifts)
+        exact = np.array([self._exact(o, d) for o, d in zip(offsets, drifts)])
+        self.assertTrue(np.isfinite(found).all() and (found >= 0).all() and (found <= 4).all())
+        self.assertLess(np.mean(np.abs(found - exact) > 2e-3), 5e-3)
+        self.assertTrue((found >= exact - 2e-3).all())        # never claims to be earlier
+        self.assertGreater(np.sum((exact > 0) & (exact < 4)), 1000)
+
+    def test_reach_time_is_the_same_in_every_direction(self):
+        """Turning or mirroring the whole scene changes nothing.
+
+        No arguments; returns None.
+        """
+        rng = np.random.default_rng(6)
+        offsets, drifts = rng.uniform(-150, 150, (300, 2)), rng.uniform(-300, 300, (300, 2))
+        base = self._times(offsets, drifts)
+        for matrix in ([[0, 1], [-1, 0]], [[-1, 0], [0, 1]], [[0.6, 0.8], [-0.8, 0.6]]):
+            turned = self._times(offsets @ np.array(matrix), drifts @ np.array(matrix))
+            np.testing.assert_allclose(turned, base, atol=1e-9)
+
+    # ── Choice ────────────────────────────────────────────────────────
+
+    def test_prefers_the_sardine_ahead(self):
+        """At 250 px/s a still sardine 120 px ahead can be reached much sooner than one
+        90 px behind.  The original score prefers the nearer one.
+
+        No arguments; returns None.
+        """
+        rows = [(820.0, 350.0, 0.0, 0.0), (610.0, 350.0, 0.0, 0.0)]
+        self.assertEqual(self._choice(*self._scene(rows, weight=0.0)), 1)
+        self.assertEqual(self._choice(*self._scene(rows, weight=2.0)), 0)
+        # The same fish swimming the other way prefers the other one.
+        self.assertEqual(self._choice(*self._scene(
+            [(820.0, 350.0, 0.0, 0.0), (580.0, 350.0, 0.0, 0.0)],
+            fish=((700.0, 350.0, -250.0, 0.0),))), 1)
+
+    def test_counts_the_motion_of_the_sardine(self):
+        """Of two sardines at mirrored places and equal speed, the one that swims towards
+        the fish wins.  No arguments; returns None."""
+        for speed, expected in ((60.0, 0), (-60.0, 1)):
+            rows = [(800.0, 290.0, 0.0, speed), (800.0, 410.0, 0.0, speed)]
+            with self.subTest(speed=speed):
+                self.assertEqual(self._choice(*self._scene(rows)), expected)
+
+    def test_matches_a_separate_score(self):
+        """In random scenes the choice is the best one by a score written a second way,
+        for several weights, with partners holding targets, and across world edges.
+
+        No arguments; returns None.
+        """
+        rng = np.random.default_rng(7)
+        checked, moved = 0, 0
+        for case in range(60):
+            corner = [(700.0, 350.0), (5.0, 350.0), (1395.0, 3.0), (2.0, 698.0)][case % 4]
+            place = (np.array(corner) + rng.uniform(-170, 170, (40, 2))) % (1400.0, 700.0)
+            rows = np.hstack([place, rng.uniform(-100, 100, (40, 2))])
+            heading = rng.uniform(0, 2 * math.pi)
+            fish = [(*corner, 250 * math.cos(heading), 250 * math.sin(heading))]
+            fish += [(*((np.array(corner) + rng.uniform(-120, 120, 2)) % (1400.0, 700.0)),
+                      100.0, 0.0) for _ in range(3)]
+            picks = []
+            for weight in (0.0, 2.0, 5.0):
+                sim, first = self._scene(rows, weight, fish)
+                best_alone, _ = self._reference(sim, first, weight)
+                sim.sailfish[1]._target_sardine = sim.sardines[best_alone]     # held by a partner
+                expected, margin = self._reference(sim, first, weight)
+                if margin > 2e-3:                         # nearer ties depend on rounding
+                    self.assertEqual(self._choice(sim, first), expected, (case, weight))
+                    checked += 1
+                picks.append(expected)
+            moved += picks[0] != picks[1]
+        self.assertGreater(checked, 150)
+        self.assertGreater(moved, 20)
+
+    def test_works_across_the_world_edge(self):
+        """Moving a scene over an edge of the world does not change the choice.
+
+        No arguments; returns None.
+        """
+        rows = np.array([(120.0, 0.0, 0.0, 0.0), (-90.0, 0.0, 0.0, 0.0), (0.0, 100.0, 0.0, -40.0)])
+        for place in ((700.0, 350.0), (1390.0, 350.0), (10.0, 350.0), (700.0, 695.0), (3.0, 2.0)):
+            shifted = rows.copy()
+            shifted[:, :2] = (rows[:, :2] + place) % (1400.0, 700.0)
+            with self.subTest(place=place):
+                self.assertEqual(
+                    self._choice(*self._scene(shifted, fish=((*place, 250.0, 0.0),))), 0)
+
+    def test_ignored_while_handling_and_near_a_baitball(self):
+        """With handling time left, or with a baitball, the original choice is made.
+
+        No arguments; returns None.
+        """
+        from sim.simulation import _BaitballInfo
+        rows = [(820.0, 350.0, 0.0, 0.0), (610.0, 350.0, 0.0, 0.0)]
+        self.assertEqual(self._choice(*self._scene(rows, handling=0.0)), 0)
+        for left in (1e-6, 0.5, 3.0):
+            with self.subTest(handling_left=left):
+                self.assertEqual(self._choice(*self._scene(rows, handling=left)), 1)
+        ball = _BaitballInfo(bid=1, cx=100.0, cy=100.0, radius=40.0, count=30, density=0.0)
+        off = dict(sailfish_target_lock_suppressed_near_baitball=False,
+                   sailfish_target_edge_weight=0.0)
+        self.assertEqual(self._choice(*self._scene(rows, **off), baitball=ball), 1)
+
+    def test_off_calculates_nothing(self):
+        """At weight 0, while handling, and during a running lock no reach time is
+        calculated.  No arguments; returns None."""
+        import unittest.mock
+        rows = [(820.0, 350.0, 0.0, 0.0), (610.0, 350.0, 0.0, 0.0)]
+        with unittest.mock.patch("sim.sailfish._reach_times", side_effect=AssertionError):
+            self._choice(*self._scene(rows, weight=0.0))
+            self._choice(*self._scene(rows, handling=0.5))
+            with self.assertRaises(AssertionError):
+                self._choice(*self._scene(rows))
+
+    def test_ties_go_to_the_first(self):
+        """Equal scores keep the original rule: the first in the search order wins.  If
+        nothing can be reached in time, the original score decides alone.
+
+        No arguments; returns None.
+        """
+        twins = [(800.0, 350.0, 0.0, 0.0), (800.0, 350.0, 0.0, 0.0)]
+        for weight in (0.0, 2.0):
+            self.assertEqual(self._choice(*self._scene(twins, weight)), 0)
+        # Force 1 px/s^2 and equal motion: nothing comes into range within 4 s.
+        rows = [(580.0, 350.0, 80.0, 0.0), (790.0, 350.0, 80.0, 0.0), (700.0, 220.0, 80.0, 0.0)]
+        slow = dict(fish=((700.0, 350.0, 80.0, 0.0),), sailfish_max_force=1.0)
+        self.assertEqual(self._choice(*self._scene(rows, 5.0, **slow)),
+                         self._choice(*self._scene(rows, 0.0, **slow)))
+
+    def test_reads_no_partner_state(self):
+        """A partner's place, speed, energy, and handling time do not matter, only which
+        sardine it already follows, as before.  No arguments; returns None."""
+        rows = [(820.0, 350.0, 0.0, 0.0), (610.0, 350.0, 0.0, 0.0), (700.0, 250.0, 0.0, 0.0)]
+        alone = [self._quick(rows, ())]
+        for partner in ((815.0, 350.0, 250.0, 0.0), (820.0, 360.0, 0.0, 80.0)):
+            alone.append(self._quick(rows, (partner,)))
+            alone.append(self._quick(rows, (partner,), sated=True))
+        for scores in alone[1:]:
+            self.assertEqual(scores, alone[0])
+
+    def _quick(self, rows, partners, sated=False):
+        """Return (choice, added scores) of the first fish beside these partners."""
+        sim, fish = self._scene(rows, fish=((700.0, 350.0, 250.0, 0.0), *partners))
+        for other in sim.sailfish[1:]:
+            other.energy.sated, other._handling_timer = sated, 1.0 * sated
+        own = [(float(s.position[0]) - 700.0, float(s.position[1]) - 350.0, 0.0, s)
+               for s in sim.sardines]
+        return self._choice(sim, fish), fish._quick_reach_scores(own)
+
+    # ── In the simulation ─────────────────────────────────────────────
+
+    def test_lock_outlasts_handling(self):
+        """A target chosen during handling stays when handling ends; only the next choice
+        uses the new score.  No arguments; returns None."""
+        rows = [(830.0, 350.0, 0.0, 0.0), (590.0, 350.0, 0.0, 0.0)]
+        sim, fish = self._scene(rows, handling=0.05, sailfish_capture_handling_time=0.05,
+                                weight_flee=0.0, weight_cohesion=0.0, sardine_min_speed=0.0)
+        sim.update(1 / 60)
+        chosen = fish._target_sardine
+        self.assertIs(chosen, sim.sardines[1])                    # the original choice
+        for _ in range(4):
+            sim.update(1 / 60)
+        self.assertEqual(fish._handling_timer, 0.0)
+        self.assertIs(fish._target_sardine, chosen)
+        fish._target_lock_timer = 0.0                             # let the lock run out
+        fish.position[:], fish.velocity[:] = (700.0, 350.0), (250.0, 0.0)
+        for _ in range(2):
+            sim.update(1 / 60)
+        self.assertIs(fish._target_sardine, sim.sardines[0])
+
+    def test_live_change(self):
+        """A new weight acts on the next choice.  As for every live change, the present
+        target is released.  No arguments; returns None."""
+        import dataclasses
+        rows = [(830.0, 350.0, 0.0, 0.0), (590.0, 350.0, 0.0, 0.0)]
+        sim, fish = self._scene(rows, weight=0.0, weight_flee=0.0, weight_cohesion=0.0,
+                                sardine_min_speed=0.0)
+        sim.update(1 / 60)
+        self.assertIs(fish._target_sardine, sim.sardines[1])
+        sim.apply_config(dataclasses.replace(sim.config, sailfish_target_reach_weight=2.0))
+        self.assertIsNone(fish._target_sardine)
+        for _ in range(2):
+            sim.update(1 / 60)
+        self.assertIs(fish._target_sardine, sim.sardines[0])
+
+    def test_off_changes_no_world(self):
+        """Weight 0 and a build without the new lines give the same world, and the
+        weighted choice draws no random numbers.
+
+        The build without them is the same code with the added score fixed at 0.  No
+        arguments; returns None.
+        """
+        import contextlib
+        import random
+        import unittest.mock
+        from sim.sailfish import Sailfish
+
+        def world(weight, blank):
+            random.seed(3)
+            np.random.seed(3)
+            sim = Simulation(SimConfig(
+                window_width=1400, window_height=700, num_sardines=120, num_sailfish=3,
+                num_algae=0, algae_respawn_rate=0.0, sardine_use_gpu=False,
+                sailfish_baitball_enabled=False, sailfish_target_reach_weight=weight))
+            rng = np.random.default_rng(4)
+            for agent in (*sim.sardines, *sim.sailfish):
+                agent.position[:] = rng.uniform((500, 200), (900, 500))
+            nothing = unittest.mock.patch.object(
+                Sailfish, "_quick_reach_scores", lambda self, c: [0.0] * len(c))
+            with nothing if blank else contextlib.nullcontext():
+                for _ in range(240):
+                    sim.update(1 / 60)
+            return (b"".join(a.position.tobytes() + a.velocity.tobytes()
+                             for a in (*sim.sardines, *sim.sailfish)),
+                    np.random.get_state()[1].tobytes(), random.getstate())
+        off, blank, on = world(0.0, False), world(2.0, True), world(2.0, False)
+        self.assertEqual(off, blank)
+        self.assertNotEqual(off[0], on[0])
+        rows = [(820.0, 350.0, 0.0, 0.0), (610.0, 350.0, 0.0, 0.0)]
+        sim, fish = self._scene(rows)
+        before = np.random.get_state()[1].tobytes(), np.random.get_state()[2], random.getstate()
+        self._choice(sim, fish)
+        self.assertEqual(before, (np.random.get_state()[1].tobytes(), np.random.get_state()[2],
+                                  random.getstate()))
+
+
 # =============================================================================
 # WebGPU sardine backend tests
 # =============================================================================

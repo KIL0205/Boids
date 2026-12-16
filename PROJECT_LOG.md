@@ -17,6 +17,18 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-16: Optional preference for sardines within quick reach (rules-based sailfish).
+  Why: in recorded hunts a sailfish often chose a sardine it could reach only after a long turn, although another lay within about a second. The target score ignores the fish's own speed and heading. Off by default, so default behavior is unchanged.
+  What changed:
+
+  1. **Score term** — [sim/sailfish.py](sim/sailfish.py): `_reach_times()` estimates how soon the fish could have each candidate within eating range, from present positions and velocities, the eating radius, and `sailfish_max_force`. `query_hunting_target()` adds `sailfish_target_reach_weight * (1 - reach_time / 4 s)` to each candidate's score. Candidates, locks, steering, bursts, and eating are unchanged.
+  2. **When it counts** — only if the fish may eat at once (no handling time left) and no baitball is being tracked. A target chosen while handling is kept when handling ends.
+  3. **Setting** — `sailfish_target_reach_weight` (0.0 = off, at most 5) in [config/config.py](config/config.py), checked on construction and in [config/config_io.py](config/config_io.py) when loading. Menu row "Tgt reach wt" in SAILFISH — HUNTING. Like every live change, changing it releases the present targets.
+  4. **Tests** — [tests/tests.py](tests/tests.py): `TestSailfishQuickReach` (18 tests).
+
+  Known limits: the estimate ignores the speed cap, and a pursuing fish steers with up to twice `sailfish_max_force` (`weight_target_pursuit`). It ranks sardines; it does not forecast times.
+  Verification: full suite `python -m unittest tests.tests` → **391/391 pass**. With the weight at 0, per-step state hashes match commit `153dffe` in 13 cases on the CPU and GPU prey-force paths.
+
 - 2026-12-16: Energy reserve of each sailfish (rules-based sailfish).
   Why: a sailfish gained nothing from saving energy and never had enough. With a reserve, what it spends decides how soon it must hunt again. Off by default, so default behavior is unchanged.
   What changed:
@@ -610,6 +622,7 @@ Sailfish:
 - TRACK_SCHOOL: COM pursuit + vulnerability-scored target acquisition; transitions into ORBIT_BAITBALL when a useful dense baitball exists.
 - ORBIT_BAITBALL: each sailfish accumulates its own orbit angle at its own speed and direction (per-fish `_orbit_speed_mult`, `_orbit_dir`, `_orbit_radius_mult` set at spawn), so fish naturally spread out around the perimeter instead of rotating together in a conga line. Stable per-fish lateralization (`attack_side` ±1, `lateralization_bias`) biases edge-target selection toward a preferred flank. Inward pressure tapers to zero inside the falloff radius and is capped per-frame. Drift damping counteracts detected baitball movement. Inter-sailfish spacing force breaks conga-line following. Deliberate strikes are patience/cooldown gated AND limited by `sailfish_max_simultaneous_baitball_strikes` and per-fish `_individual_strike_cooldown`.
 - TARGET_LOCK: stable single-target lock with predictive interception (`prediction_time` cap). Near active baitballs, lock is suppressed unless the target is on the outer edge.
+- Quick-reach preference (`sailfish_target_reach_weight`, default 0 = off): adds to a sardine's target score the sooner this fish could have it within eating range, given both velocities. Counts only while the fish may eat and no baitball is tracked. It reads no other sailfish.
 - BURST_ATTACK: same interception at burst speed/force multipliers. Transitions to RECOVER when burst timer expires.
 - BAITBALL_STRIKE: high-speed center pass-through across baitball. Used as one deliberate strike mode after orbit patience.
 - RECOVER: post-burst/strike recovery; exits to ORBIT_BAITBALL when baitball context remains valid, otherwise to TRACK_SCHOOL/TARGET_LOCK.
@@ -668,7 +681,7 @@ Runtime menu:
 - PERFORMANCE: frame timing HUD toggle, baitball detect interval, GPU sardine forces toggle.
 - POWER MANAGEMENT: prevent system sleep toggle.
 - Visible rows: 16, with scrolling indicators.
-- A row can carry an explanation (`help_text` of `_MenuItem` and `_ToggleItem`), shown below the panel while it is selected. Currently used by ECOLOGY → Capture handling, Handling speed, Energy reserve, Sated speed, and Sailfish starve.
+- A row can carry an explanation (`help_text` of `_MenuItem` and `_ToggleItem`), shown below the panel while it is selected. Currently used by SAILFISH — HUNTING → Tgt reach wt, and by ECOLOGY → Capture handling, Handling speed, Energy reserve, Sated speed, and Sailfish starve.
 - The energy values other than the switch and the sated speed have no menu row. Set them in [config/config.py](config/config.py) or [boids_overrides.json](boids_overrides.json).
 - `sailfish_unique_capture_ownership` has no menu row. Set it in [config/config.py](config/config.py) or [boids_overrides.json](boids_overrides.json).
 

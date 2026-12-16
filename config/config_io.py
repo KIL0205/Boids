@@ -51,6 +51,7 @@ from config.config import (
     validate_energy_marks,
     validate_energy_setting,
     validate_handling_speed_mult,
+    validate_target_reach_weight,
 )
 
 # Override file lives at the project root (one level up from this package).
@@ -84,6 +85,7 @@ _VALID_SAILFISH_MODES: frozenset[str] = frozenset({
 _RANGE_CHECKS: dict[str, Any] = {
     "sailfish_capture_handling_time": validate_capture_handling_time,
     "sailfish_handling_speed_mult": validate_handling_speed_mult,
+    "sailfish_target_reach_weight": validate_target_reach_weight,
     **{name: partial(validate_energy_setting, name) for name in ENERGY_RANGES},
 }
 
