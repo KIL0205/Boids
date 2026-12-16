@@ -590,19 +590,13 @@ class Simulation:
             if threshold > 0 and self.sardines:
                 self._reproduce_sardines(threshold)
 
-        # ── Ecology pass: sailfish hunger timer + eating + starvation ────────
-        # Sailfish hunger timer was deferred from Stage 8.6; incremented here
-        # (Stage 8.7) before the eating pass so a sailfish that eats this
-        # frame has its timer reset AFTER the increment (net = reset to 0).
-        energy_enabled = self.config.sailfish_energy_enabled
+        # ── Ecology pass: sailfish energy + eating + starvation ──────────────
         if self.sailfish:
             for sf in self.sailfish:
-                sf.hunger_timer += dt
                 sf.age += dt
                 # Energy reserve: charge this step at the speed just swum, before
                 # the eating pass can credit a capture (order: sim/energy.py).
-                if energy_enabled:
-                    sf.energy.spend(sf.speed, dt, self.config.sailfish_energy_speed_cost)
+                sf.energy.spend(sf.speed, dt, self.config.sailfish_energy_speed_cost)
                 # Capture handling time.  It runs here, before the eating pass
                 # that sets it, so a new timer is never shortened by the step of
                 # its own capture.  The tolerance absorbs the rounding residue of
@@ -697,7 +691,7 @@ class Simulation:
         # Capture handling time (sailfish_capture_handling_time > 0): a sailfish
         # credited with a capture cannot eat again until its timer has run out.
         # A blocked sailfish is skipped before the search, so prey, food,
-        # hunger, and timers stay as they are.
+        # energy, and timers stay as they are.
         #
         # Capture ownership: sailfish are served in list order.  The original
         # rule also credits later sailfish that reach an already taken sardine.
@@ -735,12 +729,11 @@ class Simulation:
                         continue
                     # A sardine feeds one reserve, even when the original rule
                     # credits two sailfish with it.
-                    if energy_enabled and first_owner:
+                    if first_owner:
                         sf.energy.gain(self.config.sailfish_energy_per_capture,
                                        self.config.sailfish_energy_capacity)
                     to_remove.add(prey)
                     sf.food_counter += 1
-                    sf.hunger_timer = 0.0
                     sf._handling_timer = handling_time
             if to_remove:
                 self._sardines_eaten_ids.update(map(id, to_remove))
@@ -751,24 +744,19 @@ class Simulation:
 
         # Hunger state: once per step, after spending and eating.  A change lowers
         # or lifts the speed limit from the next step on.
-        if energy_enabled:
-            for sf in self.sailfish:
-                sf.energy.update_sated(self.config.sailfish_energy_hungry_below,
-                                       self.config.sailfish_energy_sated_above)
+        for sf in self.sailfish:
+            sf.energy.update_sated(self.config.sailfish_energy_hungry_below,
+                                   self.config.sailfish_energy_sated_above)
 
-        # Sailfish starvation: runs after eating so a sailfish that just killed
-        # (hunger_timer=0) can never starve the same frame.
-        # starvation_time=0.0 or sailfish_starvation_enabled=False disables.
-        if self.sailfish:
-            starvation_time = self.config.sailfish_starvation_time
-            if self.config.sailfish_starvation_enabled and starvation_time > 0.0:
-                dying: set = {
-                    sf for sf in self.sailfish if sf.hunger_timer > starvation_time
-                }
-                if dying:
-                    self._sailfish_died_ids.update(map(id, dying))
-                    self.sailfish = [sf for sf in self.sailfish if sf not in dying]
-                    self.stats_sailfish_starvations += len(dying)
+        # Sailfish starvation: a fish dies when its reserve could not pay all of this
+        # step.  Runs after eating, so a capture credited in the same step saves the
+        # fish if the meal covers what was missing.
+        if self.sailfish and self.config.sailfish_starvation_enabled:
+            dying: set = {sf for sf in self.sailfish if sf.energy.exhausted}
+            if dying:
+                self._sailfish_died_ids.update(map(id, dying))
+                self.sailfish = [sf for sf in self.sailfish if sf not in dying]
+                self.stats_sailfish_starvations += len(dying)
 
         # Sailfish reproduction: runs after starvation so dying sailfish
         # don't also reproduce.  threshold=0 or sailfish_reproduction_enabled=False

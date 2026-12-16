@@ -362,14 +362,11 @@ class Sailfish(Boid):
         self._dt:                float = 1.0 / 60.0
 
         # ── Ecology ───────────────────────────────────────────────────
-        # hunger_timer starts at 0.0 ("just eaten") so no spawn path can
-        # produce an immediately-starving fish regardless of config value.
-        self.food_counter: float = 0.0
-        self.hunger_timer: float = 0.0
+        self.food_counter: float = 0.0            # captures; used for births only
         self.age:          float = 0.0
-        # Energy reserve, kept by Simulation while sailfish_energy_enabled.  It is
-        # separate from food_counter (births) and hunger_timer (starvation).
-        # A new fish starts halfway between the marks, hungry.
+        # Energy reserve, kept by Simulation.  Hunger, the hungry or sated state,
+        # and starvation all follow from it.  A new fish starts halfway between
+        # the marks, hungry.
         self.energy = EnergyAccount(
             config.sailfish_energy_hungry_below,
             config.sailfish_energy_sated_above,
@@ -472,8 +469,7 @@ class Sailfish(Boid):
         # timers, and force limits stay as set above.
         if self._handling_timer > 0.0 and cfg.sailfish_handling_speed_mult < 1.0:
             self._limit_speed(cfg.sailfish_handling_speed_mult)
-        if (cfg.sailfish_energy_enabled and self.energy.sated
-                and cfg.sailfish_sated_speed_mult < 1.0):
+        if self.energy.sated and cfg.sailfish_sated_speed_mult < 1.0:
             self._limit_speed(cfg.sailfish_sated_speed_mult)
         super().update(dt)
 
@@ -817,11 +813,6 @@ class Sailfish(Boid):
         inv_n = 1.0 / max(1, len(sardines))
         return cx * inv_n, cy * inv_n
 
-    def _hunger_aggression(self) -> float:
-        """Return hunger-driven aggression in [0, 1]."""
-        starve_t = max(1e-6, float(self._config.sailfish_starvation_time))
-        return max(0.0, min(1.0, float(self.hunger_timer) / starve_t))
-
     def query_hunting_target(
         self,
         sardines: list,
@@ -841,7 +832,7 @@ class Sailfish(Boid):
         px = float(self.position[0])
         py = float(self.position[1])
         com_x, com_y = self._local_school_com(sardines, px, py)
-        hunger = self._hunger_aggression()
+        hunger = self.energy.hunger(cfg.sailfish_energy_capacity)
 
         acq_r = cfg.sailfish_target_acquire_radius
         acq_r2 = acq_r * acq_r

@@ -205,9 +205,9 @@ class Hud:
 
         Throttling
         ----------
-        Population counts, cumulative stats, and average hunger values are
-        all recomputed at most once per _REFRESH interval (default 0.25 s =
-        4 Hz).  The avg-hunger sums iterate over the live agent lists —
+        Population counts, cumulative stats, and average hunger and energy
+        values are all recomputed at most once per _REFRESH interval (default
+        0.25 s = 4 Hz).  Their sums iterate over the live agent lists —
         O(N_sardines + N_sailfish) — but only run 4 times per second, so
         the cost is negligible (≈1 200 attribute reads/s at N=300).
         """
@@ -230,17 +230,19 @@ class Hud:
             n_f = len(sailfish)
             n_a = len(simulation.algae)
 
-            # ── Average hunger (O(N) but only recomputed at 4 Hz) ────────
-            # Shows avg time since last meal vs. current population, giving
-            # an at-a-glance read on how stressed each trophic level is.
+            # ── Average condition (O(N) but only recomputed at 4 Hz) ─────
+            # An at-a-glance read on how stressed each trophic level is:
+            # time since the last meal of sardines, energy reserve of sailfish.
             if sardines:
                 avg_sar = sum(s.hunger_timer for s in sardines) / n_s
                 sar_hunger = f"{avg_sar:.1f}s"
             else:
                 sar_hunger = "---"
             if sailfish:
-                avg_sf = sum(sf.hunger_timer for sf in sailfish) / n_f
-                sf_hunger = f"{avg_sf:.1f}s"
+                avg_sf = sum(sf.energy.reserve for sf in sailfish) / n_f
+                n_sated = sum(sf.energy.sated for sf in sailfish)
+                sf_energy = (f"{avg_sf:.0f}/{cfg.sailfish_energy_capacity:.0f}"
+                             f"  sated {n_sated}")
                 # State counts only recomputed at 4 Hz.
                 sc = {
                     "patrol": 0,
@@ -262,7 +264,7 @@ class Hud:
                     f" X{sc['baitball_strike']} R{sc['recover']}]"
                 )
             else:
-                sf_hunger = "---"
+                sf_energy = "---"
                 sf_states = ""
 
             driver  = cfg.sardine_color_driver
@@ -293,7 +295,7 @@ class Hud:
             f"  avg hunger {sar_hunger}\n"
             f"Sailfish: born\u2191{simulation.stats_sailfish_births}"
             f"  starved\u2191{simulation.stats_sailfish_starvations}"
-            f"  avg hunger {sf_hunger}{sf_states}{sf_flags}{color_str}\n"
+            f"  avg energy {sf_energy}{sf_states}{sf_flags}{color_str}\n"
             f"Baitballs {simulation.debug_baitball_count}"
             f"  dens {simulation.debug_baitball_max_density:.2f}"
             f"  Herd {simulation.debug_herding_sailfish}"

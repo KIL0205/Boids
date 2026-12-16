@@ -1625,8 +1625,7 @@ def _make_sailfish_ecology_sim(
         # Disable starvation and start hunger at 0 for deterministic timer tests.
         sardine_starvation_time=0.0,
         sardine_initial_hunger_time=0.0,
-        sailfish_starvation_time=0.0,
-        sailfish_initial_hunger_time=0.0,
+        sailfish_starvation_enabled=False,
     )
     sim = Simulation(cfg)
     sf = Sailfish(sailfish_pos[0], sailfish_pos[1], 0.0, 0.0, cfg, sim._grid)
@@ -1640,7 +1639,7 @@ def _make_sailfish_ecology_sim(
 
 
 class TestSailfishEcology(unittest.TestCase):
-    """Tests for Stage 8.6: sailfish food_counter, hunger_timer, sardine removal."""
+    """Tests for Stage 8.6: sailfish food_counter, energy from a capture, sardine removal."""
 
     # ── Sailfish initial state ─────────────────────────────────────────
 
@@ -1651,16 +1650,6 @@ class TestSailfishEcology(unittest.TestCase):
         sim = Simulation(cfg)
         sf = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
         self.assertEqual(sf.food_counter, 0.0)
-
-    def test_sailfish_hunger_timer_starts_at_zero(self):
-        """New Sailfish always start with hunger_timer = 0 regardless of config."""
-        from sim.sailfish import Sailfish
-        cfg = SimConfig(num_sardines=0, num_sailfish=0, num_algae=0,
-                        sailfish_initial_hunger_time=7.5)
-        sim = Simulation(cfg)
-        sf = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        self.assertAlmostEqual(sf.hunger_timer, 0.0, places=9,
-                               msg="hunger_timer must always start at 0")
 
     # ── Contact eating ─────────────────────────────────────────────────
 
@@ -1692,18 +1681,17 @@ class TestSailfishEcology(unittest.TestCase):
         self.assertEqual(sf.food_counter, 0.0,
                          "Sailfish food_counter must not increment when no contact")
 
-    def test_sailfish_hunger_timer_resets_on_eat(self):
-        """Sailfish hunger_timer is 0 after eating a sardine."""
+    def test_sailfish_gains_energy_on_eat(self):
+        """One capture adds one meal to the reserve, after the cost of the step."""
         sim = _make_sailfish_ecology_sim(
             eat_radius=20.0,
             sailfish_pos=(100.0, 100.0),
             sardine_pos=(105.0, 100.0),
         )
         sf = sim.sailfish[0]
-        sim.update(1 / 60)
-        self.assertEqual(sf.hunger_timer, 0.0,
-                         "Sailfish hunger_timer must reset to 0 after eating")
-
+        sim.update(1 / 60)                       # an almost still fish pays dt * 1
+        self.assertEqual((sf.energy.captures, sf.energy.acquired), (1, 20.0))
+        self.assertAlmostEqual(sf.energy.reserve, 70.0 - 1 / 60 + 20.0, places=5)
     def test_stats_sardines_eaten_increments(self):
         """simulation.stats_sardines_eaten is 1 after one sailfish eats one sardine."""
         from sim.sardine import Sardine
@@ -1930,8 +1918,8 @@ class TestSailfishEcology(unittest.TestCase):
 
         When both sailfish pick the same prey, the sardine is removed exactly
         once (set deduplication in to_remove), but each sailfish's food_counter
-        is incremented and hunger_timer is reset.  stats_sardines_eaten reflects
-        the one unique kill, not two.
+        is incremented.  stats_sardines_eaten reflects the one unique kill, not
+        two, and the sardine's energy goes to the first sailfish only.
         """
         from sim.sardine import Sardine
         from sim.sailfish import Sailfish
@@ -1940,8 +1928,7 @@ class TestSailfishEcology(unittest.TestCase):
             num_sardines=0, num_sailfish=0, num_algae=0,
             sailfish_eat_radius=30.0,
             sardine_starvation_time=0.0,
-            sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_eat_threshold=0,
             sardine_min_speed=0.0, sailfish_min_speed=0.0,
             weight_separation=0.0, weight_alignment=0.0,
@@ -1965,15 +1952,13 @@ class TestSailfishEcology(unittest.TestCase):
                          "The sardine must be eaten once, not duplicated")
         self.assertEqual(sim.stats_sardines_eaten, 1,
                          "stats_sardines_eaten must be 1 for one unique sardine removed")
-        # Both sailfish are satiated by the shared kill.
+        # Both sailfish are credited with the shared kill.
         self.assertEqual(sf1.food_counter, 1.0,
                          "sf1 must receive food credit for the shared kill")
         self.assertEqual(sf2.food_counter, 1.0,
                          "sf2 must receive food credit for the shared kill")
-        self.assertAlmostEqual(sf1.hunger_timer, 0.0, places=9,
-                               msg="sf1 hunger_timer must reset to 0 after eating")
-        self.assertAlmostEqual(sf2.hunger_timer, 0.0, places=9,
-                               msg="sf2 hunger_timer must reset to 0 after eating")
+        self.assertEqual([sf.energy.acquired for sf in (sf1, sf2)], [20.0, 0.0],
+                         "One sardine must feed one reserve")
 
 
 # ── Per-state eating gate ─────────────────────────────────────────────────────
@@ -1995,8 +1980,7 @@ class TestSailfishPerStateEatingGate(unittest.TestCase):
             sailfish_eat_radius=30.0,
             # Disable all starvation so hunger state is static across frames.
             sardine_starvation_time=0.0,
-            sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_initial_hunger_time=0.0,
             sardine_eat_threshold=0,
             # Disable all motion forces so agents stay put.
@@ -2210,7 +2194,7 @@ def _make_starvation_sim(
         sardine_starvation_time=starvation_time,
         sardine_eat_threshold=0,        # disable reproduction
         algae_respawn_rate=0.0,         # CRITICAL: spawned algae would reset hunger_timer
-        sailfish_starvation_time=0.0,   # disable sailfish starvation
+        sailfish_starvation_enabled=False,   # disable sailfish starvation
         sardine_min_speed=0.0,
         weight_separation=0.0, weight_alignment=0.0,
         weight_cohesion=0.0, weight_noise=0.0,
@@ -2356,7 +2340,7 @@ class TestSardineStarvation(unittest.TestCase):
             sardine_initial_hunger_time=4.9,
             sardine_starvation_time=5.0,
             sardine_eat_threshold=0,
-            sailfish_starvation_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_min_speed=0.0,
             weight_separation=0.0, weight_alignment=0.0,
             weight_cohesion=0.0, weight_noise=0.0,
@@ -2384,7 +2368,7 @@ class TestSardineStarvation(unittest.TestCase):
             sardine_initial_hunger_time=5.1,
             sardine_starvation_time=5.0,
             sardine_eat_threshold=1,     # would reproduce after just 1 algae
-            sailfish_starvation_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_min_speed=0.0,
             weight_separation=0.0, weight_alignment=0.0,
             weight_cohesion=0.0, weight_noise=0.0,
@@ -2403,20 +2387,32 @@ class TestSardineStarvation(unittest.TestCase):
 # ── Stage 8.7: sailfish starvation ────────────────────────────────────────────
 
 def _make_sailfish_starvation_sim(
-    *,
-    sailfish_initial_hunger: float = 0.0,
-    starvation_time: float = 5.0,
-    sailfish_pos: tuple[float, float] = (100.0, 100.0),
-) -> "tuple[Simulation, object]":
-    """Return a minimal Simulation with one sailfish for starvation tests."""
-    from sim.sailfish import Sailfish
+    *reserves: float,
+    sardine_pos: "tuple[float, float] | None" = None,
+    **overrides,
+) -> "Simulation":
+    """Return a Simulation with still sailfish, for starvation tests.
 
-    cfg = SimConfig(
+    Args:
+        *reserves: Starting energy reserve of each sailfish.  Swimming speed costs
+            nothing here, so every fish spends exactly 1 unit per second.
+        sardine_pos: Position of one still sardine, or None for an empty sea.
+        **overrides: SimConfig fields that replace the defaults used here.
+
+    Returns:
+        The Simulation.  Its sailfish stand 10 px apart, starting at (100, 100).
+    """
+    from sim.energy import EnergyAccount
+    from sim.sailfish import Sailfish
+    from sim.sardine import Sardine
+
+    cfg = SimConfig(**{**dict(
         num_sardines=0,
         num_sailfish=0,
         num_algae=0,
-        sailfish_initial_hunger_time=sailfish_initial_hunger,
-        sailfish_starvation_time=starvation_time,
+        sailfish_starvation_enabled=True,
+        sailfish_energy_speed_cost=0.0,
+        sailfish_eat_radius=20.0,
         sardine_starvation_time=0.0,    # disable sardine starvation
         sardine_eat_threshold=0,
         algae_respawn_rate=0.0,         # no algae in this sim; disable respawn
@@ -2427,175 +2423,145 @@ def _make_sailfish_starvation_sim(
         weight_algae_separation=0.0, weight_algae_alignment=0.0,
         weight_algae_cohesion=0.0, weight_algae_noise=0.0,
         weight_pursuit=0.0, weight_flee=0.0,
-    )
+    ), **overrides})
     sim = Simulation(cfg)
-    sf = Sailfish(sailfish_pos[0], sailfish_pos[1], 0.0, 0.0, cfg, sim._grid)
-    sim.sailfish.append(sf)
-    return sim, sf
+    for i, reserve in enumerate(reserves):
+        sf = Sailfish(100.0 + 10.0 * i, 100.0, 0.0, 0.0, cfg, sim._grid, sim._sailfish_grid)
+        sf.energy = EnergyAccount(40.0, 100.0, 140.0, initial=reserve)
+        sim.sailfish.append(sf)
+    if sardine_pos is not None:
+        sim.sardines.append(
+            Sardine(*sardine_pos, 0.0, 0.0, cfg, sim._grid, sim._sailfish_grid))
+    return sim
 
 
 class TestSailfishStarvation(unittest.TestCase):
-    """Tests for Stage 8.7: sailfish starvation mechanic."""
+    """Sailfish starve when the energy reserve is empty, and for no other reason."""
 
-    # ── Initial state ─────────────────────────────────────────────────
+    DT = 1 / 32
 
-    def test_sailfish_hunger_timer_starts_at_zero(self):
-        """New sailfish always start with hunger_timer = 0, ignoring sailfish_initial_hunger_time."""
-        sim, sf = _make_sailfish_starvation_sim(sailfish_initial_hunger=3.0, starvation_time=5.0)
-        self.assertAlmostEqual(sf.hunger_timer, 0.0, places=9,
-                               msg="hunger_timer must always start at 0")
+    def test_well_fed_fish_never_starves_for_lack_of_recent_prey(self):
+        """A full reserve lasts 140 s at 1 unit per second.  The fish lives all that
+        time without a capture and dies in the first step that it cannot pay."""
+        sim = _make_sailfish_starvation_sim(140.0)
+        sf = sim.sailfish[0]
+        for _ in range(140 * 32):
+            sim.update(self.DT)
+        self.assertEqual((sim.sailfish, sf.energy.reserve, sf.energy.unmet), ([sf], 0.0, 0.0))
+        sim.update(self.DT)
+        self.assertEqual((sim.sailfish, sf.energy.unmet), ([], self.DT))
 
-    def test_sailfish_hunger_timer_increments_each_frame(self):
-        """Sailfish hunger_timer grows by dt each frame when it does not eat."""
-        sim, sf = _make_sailfish_starvation_sim(
-            sailfish_initial_hunger=0.0, starvation_time=0.0
-        )
-        dt = 1 / 60
-        sim.update(dt)
-        self.assertAlmostEqual(sf.hunger_timer, dt, places=9,
-                               msg="hunger_timer must increment by dt each frame without eating")
+    def test_faster_fish_starve_sooner(self):
+        """Survival time follows energy use, not a clock: a step at 250 px/s costs
+        four times as much as a step at rest."""
+        for speed, seconds in ((0.0, 8), (250.0, 2)):
+            with self.subTest(speed=speed):
+                sim = _make_sailfish_starvation_sim(
+                    8.0, sailfish_min_speed=speed, sailfish_max_speed=max(speed, 1e-9),
+                    sailfish_energy_speed_cost=3.0)
+                steps = 0
+                while sim.sailfish and steps < 1000:
+                    sim.update(self.DT)
+                    steps += 1
+                self.assertAlmostEqual(steps, seconds * 32 + 1, delta=1)
 
-    # ── Survival ──────────────────────────────────────────────────────
+    def test_partly_paid_step_kills(self):
+        """A step that the reserve covers only in part is fatal and is recorded."""
+        sim = _make_sailfish_starvation_sim(self.DT / 4)
+        account = sim.sailfish[0].energy
+        sim.update(self.DT)
+        self.assertEqual(sim.sailfish, [])
+        self.assertEqual((account.supported, account.unmet), (self.DT / 4, self.DT * 3 / 4))
 
-    def test_sailfish_survives_below_threshold(self):
-        """Sailfish survives when hunger_timer < starvation_time."""
-        sim, sf = _make_sailfish_starvation_sim(starvation_time=5.0)
-        sim.update(1 / 60)
-        self.assertIn(sf, sim.sailfish,
-                      "Sailfish must survive when hunger_timer is below starvation_time")
+    def test_starved_ids_and_count(self):
+        """A death is reported for one step and counted for good."""
+        sim = _make_sailfish_starvation_sim(0.0, self.DT)
+        first, second = sim.sailfish
+        sim.update(self.DT)
+        self.assertEqual((sim._sailfish_died_ids, sim.stats_sailfish_starvations),
+                         ({id(first)}, 1))
+        sim.update(self.DT)
+        self.assertEqual((sim._sailfish_died_ids, sim.stats_sailfish_starvations),
+                         ({id(second)}, 2))
+        sim.update(self.DT)
+        self.assertEqual((sim._sailfish_died_ids, sim.stats_sailfish_starvations), (set(), 2))
 
-    def test_sailfish_removed_when_starved(self):
-        """Sailfish is removed once hunger_timer > starvation_time."""
-        # hunger_timer is set above threshold so any positive dt triggers starvation.
-        sim, sf = _make_sailfish_starvation_sim(starvation_time=5.0)
-        sf.hunger_timer = 5.1   # manually place above threshold
-        sim.update(1 / 60)
-        self.assertNotIn(sf, sim.sailfish,
-                         "Sailfish must be removed when hunger_timer exceeds starvation_time")
+    def test_capture_in_the_fatal_step_saves_the_fish(self):
+        """A fish with an empty reserve that is credited with a capture in the same
+        step lives.  The meal pays the step, and the shortfall stays on record."""
+        sim = _make_sailfish_starvation_sim(0.0, sardine_pos=(105.0, 100.0))
+        sf = sim.sailfish[0]
+        sim.update(self.DT)
+        self.assertEqual((sim.sailfish, sim.sardines), ([sf], []))
+        self.assertEqual((sf.energy.reserve, sf.energy.unmet, sf.energy.settled),
+                         (20.0 - self.DT, 0.0, self.DT))
+        sim.update(self.DT)                  # the earlier shortfall has no after-effect
+        self.assertEqual(sim.sailfish, [sf])
 
-    def test_sailfish_starvation_disabled_by_zero(self):
-        """sailfish_starvation_time=0.0 disables the mechanic."""
-        sim, sf = _make_sailfish_starvation_sim(
-            sailfish_initial_hunger=999.0, starvation_time=0.0
-        )
-        sim.update(1 / 60)
-        self.assertIn(sf, sim.sailfish,
-                      "Sailfish must never starve when sailfish_starvation_time=0.0")
+    def test_meal_smaller_than_the_shortfall_does_not_save_the_fish(self):
+        """A capture in the fatal step helps only if it pays everything that is
+        missing.  A meal that pays exactly that leaves a living fish with nothing."""
+        for meal, alive in ((self.DT / 2, False), (self.DT, True), (2 * self.DT, True)):
+            with self.subTest(meal=meal):
+                sim = _make_sailfish_starvation_sim(
+                    0.0, sardine_pos=(105.0, 100.0), sailfish_energy_per_capture=meal)
+                sf = sim.sailfish[0]
+                sim.update(self.DT)
+                self.assertEqual((len(sim.sailfish), sf.energy.captures), (alive, 1))
+                self.assertEqual((sf.energy.reserve, sf.energy.unmet, sf.energy.settled),
+                                 (max(0.0, meal - self.DT), max(0.0, self.DT - meal),
+                                  min(meal, self.DT)))
+                self.assertEqual(sf.energy.imbalance(), 0.0)
 
-    # ── Side-channels ─────────────────────────────────────────────────
+    def test_food_that_brings_no_energy_does_not_save_the_fish(self):
+        """The original capture rule also gives a second sailfish food credit for the
+        same sardine.  That credit carries no energy, so it does not prevent
+        starvation."""
+        sim = _make_sailfish_starvation_sim(0.0, 0.0, sardine_pos=(105.0, 100.0))
+        first, second = sim.sailfish
+        sim.update(self.DT)
+        self.assertEqual((first.food_counter, second.food_counter), (1.0, 1.0))
+        self.assertEqual(sim.sailfish, [first])
 
-    def test_sailfish_starved_ids_populated(self):
-        """_sailfish_died_ids contains the id() of each starved sailfish on death frame."""
-        sim, sf = _make_sailfish_starvation_sim(starvation_time=5.0)
-        sf.hunger_timer = 5.1   # manually place above threshold
-        sim.update(1 / 60)
-        self.assertIn(id(sf), sim._sailfish_died_ids,
-                      "_sailfish_died_ids must contain the starved sailfish's id()")
+    def test_other_animals_are_untouched(self):
+        """Sailfish starvation does not change the number of sardines."""
+        sim = _make_sailfish_starvation_sim(0.0, sardine_pos=(500.0, 500.0))
+        sim.update(self.DT)
+        self.assertEqual((len(sim.sailfish), len(sim.sardines)), (0, 1))
 
-    def test_sailfish_starved_ids_cleared_next_frame(self):
-        """_sailfish_died_ids is cleared at the start of the following update()."""
-        sim, sf = _make_sailfish_starvation_sim(starvation_time=5.0)
-        sf.hunger_timer = 5.1   # manually place above threshold
-        sim.update(1 / 60)   # sailfish starves; ids populated
-        self.assertTrue(sim._sailfish_died_ids)
-        sim.update(1 / 60)   # next frame: ids cleared
-        self.assertFalse(sim._sailfish_died_ids,
-                         "_sailfish_died_ids must be empty after the following update()")
+    def test_switched_off(self):
+        """With starvation off, a fish with an empty reserve lives on.  Its shortfall
+        is recorded, and it starves as soon as starvation is switched on."""
+        import dataclasses
+        sim = _make_sailfish_starvation_sim(0.0, sailfish_starvation_enabled=False)
+        sf = sim.sailfish[0]
+        for _ in range(320):
+            sim.update(self.DT)
+        self.assertEqual((sim.sailfish, sf.energy.reserve, sf.energy.unmet), ([sf], 0.0, 10.0))
+        self.assertEqual(sim.stats_sailfish_starvations, 0)
+        sim.apply_config(dataclasses.replace(sim.config, sailfish_starvation_enabled=True))
+        sim.update(self.DT)
+        self.assertEqual(sim.sailfish, [])
 
-    # ── Stats ─────────────────────────────────────────────────────────
+    def test_switching_off_while_running_acts_at_once(self):
+        """Switching starvation off saves a fish that would die in the next step."""
+        import dataclasses
+        sim = _make_sailfish_starvation_sim(0.0)
+        sim.apply_config(dataclasses.replace(sim.config, sailfish_starvation_enabled=False))
+        sim.update(self.DT)
+        self.assertEqual(len(sim.sailfish), 1)
 
-    def test_stats_sailfish_starvations_increments(self):
-        """stats_sailfish_starvations increments for each sailfish starvation death."""
-        sim, sf = _make_sailfish_starvation_sim(starvation_time=5.0)
-        sf.hunger_timer = 5.1   # manually place above threshold
-        sim.update(1 / 60)
-        self.assertEqual(sim.stats_sailfish_starvations, 1)
-
-    def test_stats_sailfish_starvations_cumulative(self):
-        """stats_sailfish_starvations accumulates across frames."""
-        from sim.sailfish import Sailfish
-
-        cfg = _make_sailfish_starvation_sim(starvation_time=5.0)[0].config
-        sim = Simulation(cfg)
-        # Frame 1: sf1 starves.
-        sf1 = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        sf1.hunger_timer = 5.1   # already above threshold
-        sim.sailfish.append(sf1)
-        sim.update(1 / 60)
-        self.assertEqual(sim.stats_sailfish_starvations, 1)
-        # Frame 2: add sf2 with hunger above threshold; it also starves.
-        sf2 = Sailfish(200.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        sf2.hunger_timer = 5.1
-        sim.sailfish.append(sf2)
-        sim.update(1 / 60)
-        self.assertEqual(sim.stats_sailfish_starvations, 2)
-
-    # ── Interaction with sardines ─────────────────────────────────────
-
-    def test_eating_prevents_sailfish_starvation(self):
-        """A sailfish that eats a sardine on the same frame it would starve survives."""
-        from sim.sardine import Sardine
-        from sim.sailfish import Sailfish
-
-        cfg = SimConfig(
-            num_sardines=0, num_sailfish=0, num_algae=0,
-            sailfish_eat_radius=20.0,
-            sailfish_starvation_time=5.0,
-            sardine_starvation_time=0.0,
-            sardine_eat_threshold=0,
-            sardine_min_speed=0.0, sailfish_min_speed=0.0,
-            weight_separation=0.0, weight_alignment=0.0,
-            weight_cohesion=0.0, weight_noise=0.0,
-            weight_algae_separation=0.0, weight_algae_alignment=0.0,
-            weight_algae_cohesion=0.0, weight_algae_noise=0.0,
-            weight_pursuit=0.0, weight_flee=0.0,
-        )
-        sim = Simulation(cfg)
-        sf = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        sf.hunger_timer = 4.9   # manually set near-starvation state
-        sim.sailfish.append(sf)
-        # Sardine within eat_radius so sailfish eats it on this frame.
-        sardine = Sardine(105.0, 100.0, 0.0, 0.0, cfg, sim._grid, sim._sailfish_grid)
-        sim.sardines.append(sardine)
-        sim.update(0.2)   # hunger before eating = 4.9 + 0.2 = 5.1 > 5.0
-        # Eating resets hunger_timer to 0 before starvation check.
-        self.assertIn(sf, sim.sailfish,
-                      "Sailfish that ate on the starvation frame must survive")
-        self.assertEqual(sf.hunger_timer, 0.0)
-
-    def test_sardine_count_unchanged_by_sailfish_starvation(self):
-        """Sailfish starvation does not alter the sardine count."""
-        from sim.sardine import Sardine
-
-        cfg = _make_sailfish_starvation_sim(starvation_time=5.0)[0].config
-        sim = Simulation(cfg)
-        sf = sim.sailfish[0] if sim.sailfish else None
-        # start with a fresh sim; add sailfish and sardines manually
-        from sim.sailfish import Sailfish
-        cfg2 = SimConfig(
-            num_sardines=0, num_sailfish=0, num_algae=0,
-            sailfish_initial_hunger_time=5.1,  # already above threshold
-            sailfish_starvation_time=5.0,
-            sardine_starvation_time=0.0,
-            sardine_eat_threshold=0,
-            sailfish_eat_radius=1.0,     # tiny: sardine is far away, won't be eaten
-            sardine_min_speed=0.0, sailfish_min_speed=0.0,
-            weight_separation=0.0, weight_alignment=0.0,
-            weight_cohesion=0.0, weight_noise=0.0,
-            weight_algae_separation=0.0, weight_algae_alignment=0.0,
-            weight_algae_cohesion=0.0, weight_algae_noise=0.0,
-            weight_pursuit=0.0, weight_flee=0.0,
-        )
-        sim2 = Simulation(cfg2)
-        sf2 = Sailfish(100.0, 100.0, 0.0, 0.0, cfg2, sim2._grid)
-        sf2.hunger_timer = 5.1   # manually place above threshold (constructor clamps initial >= starvation)
-        sim2.sailfish.append(sf2)
-        sardine = Sardine(500.0, 500.0, 0.0, 0.0, cfg2, sim2._grid, sim2._sailfish_grid)
-        sim2.sardines.append(sardine)
-        sim2.update(1 / 60)   # sailfish starves; sardine untouched
-        self.assertEqual(len(sim2.sailfish), 0, "Sailfish must have starved")
-        self.assertEqual(len(sim2.sardines), 1,
-                         "Sardine count must be unchanged when sailfish starves")
+    def test_no_time_based_hunger_is_left(self):
+        """No setting and no attribute of a sailfish counts time since a meal.
+        Sardines keep their own timer, which is their only hunger mechanism."""
+        import dataclasses
+        names = {f.name for f in dataclasses.fields(SimConfig)}
+        self.assertFalse(names & {"sailfish_starvation_time", "sailfish_initial_hunger_time",
+                                  "sailfish_energy_enabled"})
+        self.assertLessEqual({"sardine_starvation_time", "sardine_initial_hunger_time"}, names)
+        sim = _make_sailfish_starvation_sim(70.0, sardine_pos=(500.0, 500.0))
+        self.assertFalse(hasattr(sim.sailfish[0], "hunger_timer"))
+        self.assertTrue(hasattr(sim.sardines[0], "hunger_timer"))
 
 
 # ── Stage 8 tuning: algae respawn ─────────────────────────────────────────────
@@ -2617,7 +2583,7 @@ def _make_respawn_sim(
         algae_respawn_rate=respawn_rate,
         algae_max_count=max_count,
         sardine_starvation_time=0.0,
-        sailfish_starvation_time=0.0,
+        sailfish_starvation_enabled=False,
         weight_algae_separation=0.0,
         weight_algae_alignment=0.0,
         weight_algae_cohesion=0.0,
@@ -2703,17 +2669,12 @@ class TestAlgaeRespawn(unittest.TestCase):
                          "stats_algae_spawned must equal total algae when starting from 0")
 
     def test_ecosystem_config_invariants(self):
-        """Default SimConfig: initial hunger times must be strictly less than starvation times."""
+        """Default SimConfig: sardines do not start beyond their starvation time."""
         cfg = SimConfig()
         self.assertLess(
             cfg.sardine_initial_hunger_time,
             cfg.sardine_starvation_time,
             "sardine_initial_hunger_time must be less than sardine_starvation_time",
-        )
-        self.assertLess(
-            cfg.sailfish_initial_hunger_time,
-            cfg.sailfish_starvation_time,
-            "sailfish_initial_hunger_time must be less than sailfish_starvation_time",
         )
 
     def test_algae_respawn_resumes_after_sardines_eat_below_cap(self):
@@ -2751,7 +2712,7 @@ class TestHudEcosystem(unittest.TestCase):
     * all stats start at zero (nothing to display until events occur)
     * average sardine hunger_timer rises by dt per frame without food
     * average sardine hunger_timer resets to 0 on the frame a sardine eats
-    * average sailfish hunger_timer mirrors sardine behaviour
+    * average energy reserve and number of sated sailfish
     * sardine count identity: initial + births − (eaten by sailfish + starved)
     * stats are unaffected by simulation.resize()
     """
@@ -2827,63 +2788,28 @@ class TestHudEcosystem(unittest.TestCase):
         self.assertAlmostEqual(sardine.hunger_timer, 0.0, places=9,
                                msg="hunger_timer must reset to 0 when sardine eats")
 
-    # ── Average sailfish hunger ───────────────────────────────────────
+    # ── Average sailfish energy ───────────────────────────────────────
 
-    def test_avg_sailfish_hunger_increases_by_dt(self):
-        """Average sailfish hunger_timer grows by dt each frame without eating."""
-        from sim.sailfish import Sailfish
-        cfg = SimConfig(
-            num_sardines=0, num_sailfish=0, num_algae=0,
-            algae_respawn_rate=0.0,
-            sailfish_starvation_time=0.0,   # disable starvation
-            sailfish_initial_hunger_time=0.0,
-        )
-        sim = Simulation(cfg)
-        sf1 = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        sf2 = Sailfish(200.0, 200.0, 0.0, 0.0, cfg, sim._grid)
-        sf1.hunger_timer = 5.0
-        sf2.hunger_timer = 10.0
-        sim.sailfish.extend([sf1, sf2])
+    def test_hud_shows_sailfish_energy(self):
+        """The HUD shows the mean reserve, the capacity, and the number of sated
+        sailfish, and still shows sardine hunger in seconds."""
+        import types
+        from rendering.renderer import Hud
+        sim = _make_sailfish_starvation_sim(45.0, 60.0, 120.0, sardine_pos=(500.0, 500.0))
+        sim.sardines[0].hunger_timer = 4.0
 
-        dt = 1 / 60
-        avg_before = (sf1.hunger_timer + sf2.hunger_timer) / 2  # 7.5
-        sim.update(dt)
-        avg_after = sum(sf.hunger_timer for sf in sim.sailfish) / len(sim.sailfish)
-        self.assertAlmostEqual(avg_after, avg_before + dt, places=9,
-                               msg="avg sailfish hunger_timer must increase by dt per frame")
+        def text():
+            """Return the HUD text for *sim*, without opening a window."""
+            hud = types.SimpleNamespace(
+                _frame_count=0, _next_refresh=0.0, _window_start=0.0, _fps=0.0,
+                _REFRESH=0.25, _label=types.SimpleNamespace(text=""))
+            Hud.update(hud, sim, 1.0, 1.0)
+            return hud._label.text
 
-    def test_avg_sailfish_hunger_resets_on_eating(self):
-        """Sailfish hunger_timer becomes 0 on the frame it eats a sardine."""
-        from sim.sardine import Sardine
-        from sim.sailfish import Sailfish
-        cfg = SimConfig(
-            num_sardines=0, num_sailfish=0, num_algae=0,
-            algae_respawn_rate=0.0,
-            sailfish_eat_radius=20.0,
-            sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0,
-            sardine_starvation_time=0.0,
-            sardine_initial_hunger_time=0.0,
-            sardine_eat_threshold=0,
-            sardine_min_speed=0.0,
-            sailfish_min_speed=0.0,
-            weight_separation=0.0, weight_alignment=0.0,
-            weight_cohesion=0.0, weight_noise=0.0,
-            weight_algae_separation=0.0, weight_algae_alignment=0.0,
-            weight_algae_cohesion=0.0, weight_algae_noise=0.0,
-            weight_pursuit=0.0, weight_flee=0.0,
-        )
-        sim = Simulation(cfg)
-        sf = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        sf.hunger_timer = 30.0               # elevated hunger before eating
-        sim.sailfish.append(sf)
-        sardine = Sardine(105.0, 100.0, 0.0, 0.0, cfg, sim._grid, sim._sailfish_grid)
-        sim.sardines.append(sardine)
-
-        sim.update(1 / 60)                   # sailfish eats sardine → hunger_timer = 0
-        self.assertAlmostEqual(sf.hunger_timer, 0.0, places=9,
-                               msg="sailfish hunger_timer must reset to 0 when eating")
-
+        self.assertIn("avg energy 75/140  sated 1", text())
+        self.assertIn("avg hunger 4.0s", text())
+        sim.sailfish.clear()
+        self.assertIn("avg energy ---", text())
     # ── Population identity ───────────────────────────────────────────
 
     def test_sardine_count_consistent_with_births_and_deaths(self):
@@ -2906,8 +2832,7 @@ class TestHudEcosystem(unittest.TestCase):
             sardine_eat_threshold=2,
             sardine_min_speed=0.0,
             sailfish_min_speed=0.0,
-            sailfish_starvation_time=0.0,  # disable sailfish starvation
-            sailfish_initial_hunger_time=0.0,
+            sailfish_starvation_enabled=False,  # disable sailfish starvation
             weight_separation=0.0, weight_alignment=0.0,
             weight_cohesion=0.0, weight_noise=0.0,
             weight_algae_separation=0.0, weight_algae_alignment=0.0,
@@ -2994,7 +2919,6 @@ class TestConfigMenuEcosystem(unittest.TestCase):
     * sardine starvation_time lowered  → sardine starves next frame
     * sardine_eat_threshold lowered    → reproduction fires next frame
     * algae_eat_radius increased       → sardine eats algae it just couldn't reach
-    * sailfish_starvation_time lowered → sailfish starves next frame
     * algae_respawn_rate zeroed        → no new algae after the change
     * int fields (sardine_eat_threshold, algae_max_count) stay int after apply_config
     * save_config / load_overrides round-trip preserves int field types and values
@@ -3010,7 +2934,7 @@ class TestConfigMenuEcosystem(unittest.TestCase):
             algae_respawn_rate=0.0,
             sardine_starvation_time=0.0,
             sardine_initial_hunger_time=0.0,
-            sailfish_starvation_time=0.0,
+            sailfish_starvation_enabled=False,
             weight_separation=0.0, weight_alignment=0.0,
             weight_cohesion=0.0, weight_noise=0.0,
             weight_algae_separation=0.0, weight_algae_alignment=0.0,
@@ -3100,33 +3024,6 @@ class TestConfigMenuEcosystem(unittest.TestCase):
         self.assertEqual(len(sim.algae), 0,
                          "Algae should have been eaten after radius increase")
         self.assertEqual(s.food_counter, 1)
-
-    # ── sailfish starvation_time ──────────────────────────────────────
-
-    def test_sailfish_starvation_time_lowered_triggers_starvation(self):
-        """Lowering sailfish_starvation_time via apply_config causes a sailfish
-        to starve on the next update() when its hunger_timer already exceeds the
-        new threshold.
-        """
-        import dataclasses
-        from sim.sailfish import Sailfish
-
-        cfg = self._minimal_cfg(
-            sailfish_starvation_time=10.0,
-        )
-        sim = Simulation(cfg)
-        sf = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        sf.hunger_timer = 8.0   # manually set above the new starvation threshold
-        sim.sailfish.append(sf)
-
-        # Lower starvation_time below the current hunger_timer.
-        sim.apply_config(dataclasses.replace(sim.config, sailfish_starvation_time=5.0))
-
-        sim.update(1 / 60)   # hunger_timer ~8.017 > 5.0 → sailfish starves
-
-        self.assertEqual(len(sim.sailfish), 0,
-                         "Sailfish should have starved after starvation_time was lowered")
-        self.assertEqual(sim.stats_sailfish_starvations, 1)
 
     # ── algae_respawn_rate ────────────────────────────────────────────
 
@@ -3300,8 +3197,8 @@ class TestSailfishCaptureHandling(unittest.TestCase):
             num_sardines=0, num_sailfish=0, num_algae=0, algae_respawn_rate=0.0,
             sailfish_eat_radius=30.0, sailfish_target_acquire_radius=1.0,
             sailfish_baitball_enabled=False,
-            sardine_starvation_time=0.0, sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0, sardine_initial_hunger_time=0.0,
+            sardine_starvation_time=0.0, sailfish_starvation_enabled=False,
+            sardine_initial_hunger_time=0.0,
             sardine_eat_threshold=0, sailfish_reproduction_enabled=False,
             sardine_min_speed=0.0, sailfish_min_speed=0.0,
         ), **overrides})
@@ -3451,7 +3348,7 @@ class TestSailfishCaptureHandling(unittest.TestCase):
             self._capture_steps(sim, [0.02, 0.04, 0.01, 0.049, 0.002]), [1, 5])
 
     def test_blocked_capture_has_no_side_effects(self):
-        """While blocked, prey, food, and statistics stay the same, hunger grows,
+        """While blocked, prey, food, and statistics stay the same, no energy comes in,
         and the timer is not restarted.  No arguments; returns None."""
         sim = self._sim(sailfish_capture_handling_time=0.5)
         fish = sim.sailfish[0]
@@ -3461,7 +3358,7 @@ class TestSailfishCaptureHandling(unittest.TestCase):
         self.assertEqual((len(sim.sardines), fish.food_counter, sim.stats_sardines_eaten),
                          (3, 1.0, 1))
         self.assertTrue(all(s.is_alive for s in sim.sardines))
-        self.assertAlmostEqual(fish.hunger_timer, 10 * self.DT)
+        self.assertEqual((fish.energy.captures, fish.energy.acquired), (1, 20.0))
         self.assertAlmostEqual(fish._handling_timer, 0.5 - 10 * self.DT)
         self.assertEqual(sim.stats_eat_blocked_by_handling, 10)
 
@@ -3579,8 +3476,7 @@ class TestSailfishCaptureHandling(unittest.TestCase):
                     self.assertEqual(sim.stats_contested_captures, 1)
                     self.assertEqual(first._handling_timer, handling)
                     self.assertEqual(second._handling_timer, 0.0)
-                    self.assertAlmostEqual(second.hunger_timer,
-                                           0.0 if credits[1] else self.DT)
+                    self.assertEqual([f.energy.acquired for f in (first, second)], [20.0, 0.0])
 
     def test_denied_fish_stays_eligible(self):
         """The fish that lost a contested sardine can eat in the next step, and
@@ -3610,11 +3506,13 @@ class TestSailfishCaptureHandling(unittest.TestCase):
     # ── Other systems ─────────────────────────────────────────────────
 
     def test_blocked_contact_does_not_postpone_starvation(self):
-        """A fish with prey in reach starves at its normal time after its last
-        credited capture.  No arguments; returns None."""
-        sim = self._sim(sailfish_capture_handling_time=1.0, sailfish_starvation_time=0.5,
-                        sailfish_starvation_enabled=True)
-        self._step(sim, 1 + 29)
+        """Prey in reach does not feed a fish that is handling: it starves when one
+        meal of 0.5 units is used up.  No arguments; returns None."""
+        from sim.energy import EnergyAccount
+        sim = self._sim(sailfish_capture_handling_time=1.0, sailfish_starvation_enabled=True,
+                        sailfish_energy_per_capture=0.5)
+        sim.sailfish[0].energy = EnergyAccount(40.0, 100.0, 140.0, initial=0.0)
+        self._step(sim, 1 + 28)              # the meal also pays the step it is eaten in
         self.assertEqual(len(sim.sailfish), 1)
         self._step(sim, 3)
         self.assertEqual((len(sim.sailfish), sim.stats_sailfish_starvations), (0, 1))
@@ -3986,7 +3884,7 @@ class TestSailfishHandlingSpeed(unittest.TestCase):
             log = []
             for _ in range(30):
                 helper._step(sim)
-                log.append([(f.food_counter, f._handling_timer, f.hunger_timer, f._recovery_timer,
+                log.append([(f.food_counter, f._handling_timer, f.energy.captures, f._recovery_timer,
                              f._burst_timer, f.state) for f in sim.sailfish]
                            + [len(sim.sardines), sim.stats_contested_captures,
                               sim.stats_eat_blocked_by_handling])
@@ -4092,7 +3990,7 @@ class TestSailfishEnergy(unittest.TestCase):
         return EnergyAccount(*marks, initial=initial, sated=sated)
 
     def _fish(self, *args, reserve=70.0, sated=False, **overrides):
-        """Build one fish in an empty sea with tracking on and cruise 250 px/s.
+        """Build one fish in an empty sea with cruise 250 px/s.
 
         Args:
             *args: State, speed, and handling time left; see
@@ -4105,7 +4003,7 @@ class TestSailfishEnergy(unittest.TestCase):
             (simulation, sailfish).
         """
         sim, fish = TestSailfishHandlingSpeed()._fish(*args, **{**dict(
-            sailfish_energy_enabled=True, sailfish_handling_speed_mult=1.0), **overrides})
+            sailfish_handling_speed_mult=1.0), **overrides})
         cfg = sim.config
         fish.energy = self._account(reserve, sated, (
             cfg.sailfish_energy_hungry_below, cfg.sailfish_energy_sated_above,
@@ -4113,7 +4011,7 @@ class TestSailfishEnergy(unittest.TestCase):
         return sim, fish
 
     def _still(self, reserve=70.0, sated=False, **overrides):
-        """Build still fish beside sardines with tracking on and time-only costs.
+        """Build still fish beside sardines with time-only costs.
 
         Args:
             reserve: Starting reserve of every fish.
@@ -4124,7 +4022,7 @@ class TestSailfishEnergy(unittest.TestCase):
             The Simulation.
         """
         sim = TestSailfishCaptureHandling()._sim(**{**dict(
-            sailfish_energy_enabled=True, sailfish_energy_speed_cost=0.0), **overrides})
+            sailfish_energy_speed_cost=0.0), **overrides})
         for fish in sim.sailfish:
             fish.energy = self._account(reserve, sated)
         return sim
@@ -4134,8 +4032,9 @@ class TestSailfishEnergy(unittest.TestCase):
         TestSailfishCaptureHandling()._step(sim, steps, self.DT)
 
     def _totals(self, account):
-        """Return every field of an account as a dict."""
-        return {name: getattr(account, name) for name in account.__slots__}
+        """Return every public value of an account as a dict."""
+        names = [*account.__slots__, "unmet", "exhausted"]
+        return {name: getattr(account, name) for name in names if name[0] != "_"}
 
     def _reference(self, initial, sated, costs, meals, marks=MARKS):
         """Work out an account a second way, in exact arithmetic.
@@ -4162,14 +4061,17 @@ class TestSailfishEnergy(unittest.TestCase):
         for start, stop in zip(edges[:-1], edges[1:]):
             spent = sum(costs[start:stop], F(0))
             left = max(reserve - spent, F(0))
-            unmet += max(spent - reserve, F(0))
             meal = F(meals[stop - 1]) if stop - 1 in meals and stop > start else F(0)
+            # A meal pays what is missing for its own step, not for earlier ones.
+            missing = max(spent - reserve, F(0))
+            paid = min(meal, missing, costs[stop - 1] if stop > start else F(0))
+            unmet += missing - paid
             before_meal = left + (costs[stop - 1] if stop > start else 0)
             # The meal's own step is judged after the meal, the steps before it alone.
             if state and before_meal <= low and stop - start > 1 and meal:
                 state, switches = False, switches + 1
-            reserve = min(left + meal, full)
-            overflow += max(left + meal - full, F(0))
+            reserve = min(left + meal - paid, full)
+            overflow += max(left + meal - paid - full, F(0))
             acquired += meal
             new = True if reserve >= high else False if reserve <= low else state
             switches += new != state
@@ -4179,9 +4081,8 @@ class TestSailfishEnergy(unittest.TestCase):
     # ── Settings ──────────────────────────────────────────────────────
 
     def test_defaults_are_off(self):
-        """The mechanism and its speed limit are off.  No arguments; returns None."""
+        """By default the reserve limits no swimming.  No arguments; returns None."""
         cfg = SimConfig()
-        self.assertIs(cfg.sailfish_energy_enabled, False)
         self.assertEqual(
             (cfg.sailfish_sated_speed_mult, cfg.sailfish_energy_per_capture,
              cfg.sailfish_energy_speed_cost, cfg.sailfish_energy_hungry_below,
@@ -4210,10 +4111,11 @@ class TestSailfishEnergy(unittest.TestCase):
                     SimConfig(**{name: bad})
                 with self.assertRaises(ValueError):
                     dataclasses.replace(CONFIG, **{name: bad})
-        for bad in (1, 0, None, "yes"):
-            with self.subTest(enabled=bad), self.assertRaises(TypeError):
-                SimConfig(sailfish_energy_enabled=bad)
-        SimConfig(sailfish_energy_enabled=True, sailfish_sated_speed_mult=0.32,
+        for removed in ("sailfish_energy_enabled", "sailfish_starvation_time",
+                        "sailfish_initial_hunger_time"):
+            with self.subTest(removed=removed), self.assertRaises(TypeError):
+                SimConfig(**{removed: 1.0})
+        SimConfig(sailfish_sated_speed_mult=0.32,
                   sailfish_energy_speed_cost=0, sailfish_energy_hungry_below=0,
                   sailfish_energy_sated_above=140, sailfish_energy_per_capture=np.float64(15.0))
 
@@ -4234,10 +4136,10 @@ class TestSailfishEnergy(unittest.TestCase):
         meal = "sailfish_energy_per_capture"
         cases = (
             ({}, {}), ({low: 20, high: 60.5, full: 80}, {low: 20.0, high: 60.5, full: 80.0}),
-            ({meal: 15, "sailfish_energy_enabled": True}, {meal: 15.0, "sailfish_energy_enabled": True}),
+            ({meal: 15}, {meal: 15.0}),
             ({meal: 0, low: 30}, {low: 30.0}), ({meal: math.nan}, {}), ({full: math.inf}, {}),
             ({full: 10 ** 400}, {}), ({low: 1e308, high: 1.1e308, full: 1.2e308}, {}),
-            ({"sailfish_energy_enabled": 1}, {}), ({"sailfish_sated_speed_mult": 1.5}, {}),
+            ({"sailfish_sated_speed_mult": 1.5}, {}),
             ({low: 120, meal: 15}, {meal: 15.0}),             # above the default upper mark
             ({low: 10, high: 50, full: 45}, {}),              # capacity below the upper mark
             ({low: 60, high: 60, full: 200}, {}),
@@ -4250,24 +4152,68 @@ class TestSailfishEnergy(unittest.TestCase):
                         path.write_text(json.dumps(saved))
                         self.assertEqual(SimConfig(**config_io.load_overrides()),
                                          SimConfig(**expected))
-                mine = SimConfig(sailfish_energy_enabled=True, sailfish_sated_speed_mult=0.32,
+                mine = SimConfig(sailfish_sated_speed_mult=0.32,
                                  sailfish_energy_capacity=200.0)
                 config_io.save_config(mine)
                 loaded = SimConfig(**config_io.load_overrides())
-        for name in (low, high, full, "sailfish_energy_enabled", "sailfish_sated_speed_mult"):
+        for name in (low, high, full, "sailfish_sated_speed_mult"):
             self.assertEqual(getattr(loaded, name), getattr(mine, name))
 
+    def test_settings_saved_before_the_hunger_timer_was_removed(self):
+        """Files with the old fields load.  What they had switched off stays off, and
+        loading does not write to the file.
+
+        Uses a temporary file, never the real boids_overrides.json.  No
+        arguments; returns None.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+
+        switch, seconds = "sailfish_energy_enabled", "sailfish_starvation_time"
+        rest, starve = "sailfish_sated_speed_mult", "sailfish_starvation_enabled"
+        cases = (
+            # Reserves on: the sated speed is kept.  Off: it had no effect, so 1.0.
+            ({switch: True, rest: 0.32}, {rest: 0.32}), ({switch: False, rest: 0.32}, {}),
+            ({rest: 0.32, switch: False}, {}), ({switch: False}, {}), ({rest: 0.32}, {rest: 0.32}),
+            ({switch: "no", rest: 0.32}, {rest: 0.32}),
+            # A time of 0 meant no starvation.  Any other time is dropped.
+            ({seconds: 0, starve: True}, {starve: False}), ({starve: True, seconds: 0.0}, {starve: False}),
+            ({seconds: 75.0, starve: True}, {}), ({seconds: 75.0, starve: False}, {starve: False}),
+            ({seconds: False}, {}), ({seconds: "0"}, {}), ({seconds: None}, {}),
+            ({"sailfish_initial_hunger_time": 40.0}, {}),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, expected in cases:
+                    with self.subTest(saved=saved):
+                        text = json.dumps(saved)
+                        path.write_text(text)
+                        loaded = SimConfig(**config_io.load_overrides())
+                        self.assertEqual(loaded, SimConfig(**expected))
+                        self.assertEqual(path.read_text(), text)
+                # After saving and loading again, the meaning is still the same.
+                path.write_text(json.dumps({switch: False, rest: 0.32, seconds: 0}))
+                config_io.save_config(SimConfig(**config_io.load_overrides()))
+                self.assertFalse({switch, seconds} & set(json.loads(path.read_text())))
+                self.assertEqual(SimConfig(**config_io.load_overrides()), SimConfig(**{starve: False}))
+
     def test_menu_rows(self):
-        """Both rows exist, explain themselves, and offer only valid values.
+        """The rows for sated speed and starvation explain themselves and offer only
+        valid values; the rows of the removed settings are gone.
 
         No arguments; returns None.
         """
         import config.config_menu as menu
         rows = {r.field: r for r in menu._ROWS if hasattr(r, "field")}
-        switch, speed = rows["sailfish_energy_enabled"], rows["sailfish_sated_speed_mult"]
-        self.assertIn("changes nothing until", menu._help_text(switch))
+        self.assertLessEqual({f for f in rows if f.startswith(("sailfish", "sardine"))},
+                             set(SimConfig.__dataclass_fields__))
+        speed, starve = rows["sailfish_sated_speed_mult"], rows["sailfish_starvation_enabled"]
         self.assertIn("Also limits bursts. Never below", menu._help_text(speed))
-        self.assertIn("sated fish can starve", menu._help_text(rows["sailfish_starvation_time"]))
+        self.assertIn("dies when its energy reserve is empty", menu._help_text(starve))
         self.assertGreater(speed.min_val, 0.0)
         self.assertEqual(speed.max_val, 1.0)
         for value in (speed.min_val, 0.32, 1.0):
@@ -4287,7 +4233,8 @@ class TestSailfishEnergy(unittest.TestCase):
         sim, _ = TestSailfishHandlingSpeed()._fish()
         self.assertEqual(self._totals(sim.sailfish[0].energy), dict(
             initial=70.0, reserve=70.0, acquired=0.0, requested=0.0, supported=0.0,
-            unmet=0.0, overflow=0.0, captures=0, sated=False))
+            unmet=0.0, shortfall=0.0, settled=0.0, overflow=0.0, captures=0, sated=False,
+            exhausted=False))
         for start, given, expected in ((0.0, True, False), (40.0, True, False), (40.5, True, True),
                                        (40.5, False, False), (99.5, False, False),
                                        (100.0, False, True), (140.0, False, True)):
@@ -4328,8 +4275,17 @@ class TestSailfishEnergy(unittest.TestCase):
         self.assertEqual((account.reserve, account.supported, account.unmet), (0.0, 0.75, 0.25))
         account.spend(0.0, 0.5, 3.0)
         self.assertEqual((account.requested, account.supported, account.unmet), (1.5, 0.75, 0.75))
-        account.gain(20.0, 140.0)                         # a meal does not pay old debts
-        self.assertEqual((account.reserve, account.unmet), (20.0, 0.75))
+        self.assertEqual((account.shortfall, account.exhausted), (0.5, True))
+        account.gain(0.125, 140.0)                        # pays part of the last step
+        self.assertEqual((account.reserve, account.shortfall, account.exhausted), (0.0, 0.375, True))
+        account.gain(20.0, 140.0)                         # pays the rest, but no old debts
+        self.assertEqual((account.reserve, account.unmet, account.settled, account.exhausted),
+                         (19.625, 0.25, 0.5, False))
+        self.assertEqual((account.requested, account.supported, account.acquired), (1.5, 1.25, 20.125))
+        account.gain(20.0, 140.0)                         # nothing is paid twice
+        self.assertEqual((account.reserve, account.unmet, account.settled), (39.625, 0.25, 0.5))
+        account.spend(0.0, 0.5, 3.0)
+        self.assertEqual((account.reserve, account.unmet, account.shortfall), (39.125, 0.25, 0.0))
         self.assertEqual(account.imbalance(), 0.0)
 
     def test_capacity_and_overflow(self):
@@ -4432,7 +4388,7 @@ class TestSailfishEnergy(unittest.TestCase):
         """Marks, meal, and capacity come from the settings, and a window resize
         leaves the account alone.  No arguments; returns None."""
         sim = TestSailfishCaptureHandling()._sim(
-            sailfish_energy_enabled=True, sailfish_energy_speed_cost=0.0,
+            sailfish_energy_speed_cost=0.0,
             sailfish_energy_hungry_below=10.0, sailfish_energy_sated_above=50.0,
             sailfish_energy_capacity=60.0, sailfish_energy_per_capture=15.0)
         account, seen = sim.sailfish[0].energy, []
@@ -4523,8 +4479,10 @@ class TestSailfishEnergy(unittest.TestCase):
         sim = Simulation(SimConfig(
             num_sardines=600, num_sailfish=12, num_algae=0, algae_respawn_rate=0.0,
             window_width=700, window_height=500, sardine_starvation_time=0.0,
-            sailfish_energy_enabled=True, sailfish_sated_speed_mult=0.32,
-            sailfish_starvation_time=3.0, sailfish_eat_threshold=3,
+            sailfish_sated_speed_mult=0.32, sailfish_eat_threshold=3,
+            # A twentieth of the normal values, so that some fish do run out of energy.
+            sailfish_energy_per_capture=1.0, sailfish_energy_hungry_below=2.0,
+            sailfish_energy_sated_above=5.0, sailfish_energy_capacity=7.0,
             sailfish_baitball_enabled=False, sailfish_unique_capture_ownership=True))
         fed = {}
         for _ in range(600):
@@ -4532,8 +4490,9 @@ class TestSailfishEnergy(unittest.TestCase):
             for fish in sim.sailfish:
                 account = fish.energy
                 self.assertLess(account.imbalance(), 1e-9)
-                self.assertTrue(0.0 <= account.reserve <= 140.0)
-                self.assertEqual(account.acquired, 20.0 * account.captures)
+                self.assertTrue(0.0 <= account.reserve <= 7.0)
+                self.assertFalse(account.exhausted)
+                self.assertEqual(account.acquired, 1.0 * account.captures)
                 self.assertAlmostEqual(account.requested - account.supported, account.unmet)
                 fed[id(fish)] = fish, account.captures
         self.assertGreater(sim.stats_sailfish_births, 0)
@@ -4580,16 +4539,52 @@ class TestSailfishEnergy(unittest.TestCase):
                     self.assertEqual(fish.max_force, fish._config.sailfish_max_force
                                      * (1.5 if state == "burst_attack" else 1))
 
-    def test_limit_needs_the_switch(self):
-        """Without sailfish_energy_enabled a sated fish is not limited, and its
-        account does not move.  No arguments; returns None."""
-        sim, fish = self._fish("patrol", 250.0, 0.0, reserve=120.0,
-                               sailfish_energy_enabled=False, sailfish_sated_speed_mult=0.32)
-        before = self._totals(fish.energy)
+    def test_tracking_without_the_limit(self):
+        """With the sated speed at 1.0 a sated fish is not limited, but its account
+        runs.  No arguments; returns None."""
+        sim, fish = self._fish("patrol", 250.0, 0.0, reserve=120.0)
         for _ in range(5):
             sim.update(self.DT)
             self.assertAlmostEqual(fish.speed, 250.0)
-        self.assertEqual(self._totals(fish.energy), before)
+        self.assertTrue(fish.energy.sated)
+        self.assertAlmostEqual(fish.energy.reserve, 120.0 - 5 * 4.0 * self.DT)
+
+    def test_hunger_is_the_empty_share_of_the_reserve(self):
+        """Hunger is 0 when full and 1 when empty, and follows a changed capacity.
+        No arguments; returns None."""
+        for reserve, hunger in ((0.0, 1.0), (35.0, 0.75), (70.0, 0.5), (140.0, 0.0)):
+            self.assertEqual(self._account(reserve).hunger(140.0), hunger)
+        self.assertEqual(self._account(50.0).hunger(200.0), 0.75)
+
+    def test_hungrier_fish_leans_towards_a_single_sardine(self):
+        """Next to a baitball, the reserve decides between a single sardine and the
+        baitball.  With a hunger weight of 0 it does not matter.
+
+        No arguments; returns None.
+        """
+        import types
+        from sim.sailfish import _DECISION_ISOLATED, _DECISION_ORBIT, Sailfish
+        from sim.sardine import Sardine
+        ball = types.SimpleNamespace(cx=100.0, cy=100.0, radius=20.0, density=1.0)
+        # Single sardine: 2 * hunger.  Baitball: 0.5 + half of that.  Equal at 0.5.
+        for weight, reserve, decision in ((2.0, 71.0, _DECISION_ORBIT), (2.0, 69.0, _DECISION_ISOLATED),
+                                          (0.0, 71.0, _DECISION_ORBIT), (0.0, 0.0, _DECISION_ORBIT)):
+            with self.subTest(weight=weight, reserve=reserve):
+                cfg = SimConfig(
+                    num_sardines=0, num_algae=0, num_sailfish=0,
+                    sailfish_target_dist_weight=0.0, sailfish_target_isolation_weight=0.0,
+                    sailfish_target_speed_weight=0.0, sailfish_target_edge_weight=0.0,
+                    sailfish_target_hunger_weight=weight, sailfish_target_decision_margin=0.0,
+                    sailfish_target_lock_suppressed_near_baitball=False,
+                    sailfish_baitball_score_edge_weight=0.5, sailfish_baitball_score_density_weight=0.0,
+                    sailfish_baitball_score_radius_weight=0.0, sailfish_baitball_score_coop_weight=0.0,
+                    sailfish_herding_enabled=True, sailfish_herding_min_sailfish=1)
+                sim = Simulation(cfg)
+                fish = Sailfish(100.0, 100.0, 80.0, 0.0, cfg, sim._grid)
+                fish._sailfish_count = 1
+                fish.energy.reserve = reserve
+                prey = Sardine(110.0, 100.0, 0.0, 0.0, cfg, sim._grid, sim._sailfish_grid)
+                self.assertEqual(fish.query_hunting_target([prey], ball).kind, decision)
 
     def test_limit_starts_and_ends_one_step_after_the_mark(self):
         """The step that reaches a mark still runs under the old limit.
@@ -4642,7 +4637,7 @@ class TestSailfishEnergy(unittest.TestCase):
             for _ in range(16):
                 self._step(sim)
                 fish = sim.sailfish[0]
-                log.append((fish.food_counter, fish._handling_timer, fish.hunger_timer,
+                log.append((fish.food_counter, fish._handling_timer, fish.energy.captures,
                             fish.state, sim.stats_eat_blocked_by_handling))
             logs.append(log)
         self.assertEqual(logs[0], logs[1])
@@ -4663,8 +4658,8 @@ class TestSailfishEnergy(unittest.TestCase):
     # ── Live changes and new fish ─────────────────────────────────────
 
     def test_live_changes_create_no_energy(self):
-        """Settings changed while running keep each account balanced.  Switching off
-        freezes it, switching on resumes it, and a lower capacity is booked.
+        """Settings changed while running keep each account balanced, and a lower
+        capacity is booked.
 
         No arguments; returns None.
         """
@@ -4680,20 +4675,13 @@ class TestSailfishEnergy(unittest.TestCase):
             return before, account.reserve
 
         sim.update(self.DT)
-        before, after = change(sailfish_energy_enabled=False)
-        self.assertEqual(before, after)
-        for _ in range(10):
-            sim.update(self.DT)
-        self.assertEqual(account.reserve, after)
-        before, after = change(sailfish_energy_enabled=True)
-        self.assertEqual(before, after)
-        sim.update(self.DT)
-        self.assertEqual(account.reserve, after - 4.0 * self.DT)
+        self.assertEqual(account.reserve, 130.0 - 4.0 * self.DT)
         before, after = change(sailfish_energy_capacity=110.0)
         self.assertEqual((after, account.overflow), (110.0, before - 110.0))
         for fields in (dict(sailfish_energy_capacity=200.0), dict(sailfish_energy_per_capture=50.0),
                        dict(sailfish_max_speed=200.0), dict(sailfish_energy_speed_cost=0.0),
                        dict(sailfish_energy_hungry_below=0.0), dict(sailfish_sated_speed_mult=0.32),
+                       dict(sailfish_starvation_enabled=True), dict(sailfish_target_hunger_weight=2.0),
                        dict(sailfish_capture_handling_time=1.0)):
             with self.subTest(fields=fields):
                 before, after = change(**fields)
@@ -4721,8 +4709,9 @@ class TestSailfishEnergy(unittest.TestCase):
     # ── Whole schools ─────────────────────────────────────────────────
 
     def test_tracking_alone_changes_nothing(self):
-        """On the CPU and GPU paths, schools move and feed identically with the
-        mechanism off and with tracking on, although fish change state.
+        """On the CPU and GPU paths, schools move and feed identically whatever the
+        energy values are, as long as the sated speed is 1.0, starvation is off, and
+        there is no baitball.
 
         The GPU case is skipped when no backend is available.  No arguments;
         returns None.
@@ -4736,12 +4725,13 @@ class TestSailfishEnergy(unittest.TestCase):
                     self.skipTest("GPU backend unavailable")
                 same = dict(sailfish_capture_handling_time=0.5, sailfish_handling_speed_mult=0.5)
                 # The upper mark lies within reach, so fish do become sated.
-                track = dict(sailfish_energy_enabled=True, sailfish_energy_sated_above=80.0,
+                track = dict(sailfish_energy_sated_above=80.0,
                              sailfish_energy_hungry_below=75.0)
-                off = school(120, backend, **same)
-                self.assertEqual(off, school(120, backend, **same, **track))
-                self.assertNotEqual(off, school(120, backend, **same, **track,
-                                                sailfish_sated_speed_mult=0.32))
+                other = school(120, backend, **same, sailfish_energy_speed_cost=9.0,
+                               sailfish_energy_per_capture=1.0)
+                self.assertEqual(other, school(120, backend, **same, **track))
+                self.assertNotEqual(other, school(120, backend, **same, **track,
+                                                  sailfish_sated_speed_mult=0.32))
 
 
 # ── Stage 8.8: sailfish reproduction ─────────────────────────────────────────
@@ -4769,8 +4759,7 @@ def _make_sailfish_reproduction_sim(
         algae_respawn_rate=0.0,
         # Disable starvation so tests are purely about reproduction.
         sardine_starvation_time=0.0,
-        sailfish_starvation_time=0.0,
-        sailfish_initial_hunger_time=0.0,
+        sailfish_starvation_enabled=False,
         sardine_initial_hunger_time=0.0,
         # Disable all flocking / pursuit forces.
         weight_separation=0.0, weight_alignment=0.0,
@@ -4902,15 +4891,12 @@ class TestSailfishReproduction(unittest.TestCase):
         offspring = sim.sailfish[1]
         self.assertEqual(offspring.food_counter, 0.0)
 
-    def test_offspring_hunger_timer_starts_at_zero(self):
-        """Reproduction offspring always start with hunger_timer = 0."""
+    def test_offspring_starts_with_the_normal_reserve(self):
+        """Offspring open a new account; nothing has been spent from it yet."""
         sim = _make_sailfish_reproduction_sim(threshold=1, initial_food=1.0)
         sim.update(1 / 60)
         offspring = sim.sailfish[1]
-        self.assertAlmostEqual(
-            offspring.hunger_timer, 0.0, places=9,
-            msg="Newborn sailfish must start with hunger_timer = 0",
-        )
+        self.assertEqual(offspring.energy.reserve, offspring.energy.initial)
 
     # ── _sailfish_born lifecycle ──────────────────────────────────────
 
@@ -4937,8 +4923,7 @@ class TestSailfishReproduction(unittest.TestCase):
             num_sardines=0, num_sailfish=0, num_algae=0,
             sailfish_eat_threshold=1,
             sailfish_min_speed=0.0,
-            sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_starvation_time=0.0,
             sardine_initial_hunger_time=0.0,
             weight_separation=0.0, weight_alignment=0.0,
@@ -4966,8 +4951,7 @@ class TestSailfishReproduction(unittest.TestCase):
             num_algae=0,
             sailfish_eat_threshold=1,
             sailfish_min_speed=0.0,
-            sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_starvation_time=0.0,
             sardine_initial_hunger_time=0.0,
             weight_separation=0.0, weight_alignment=0.0,
@@ -4995,91 +4979,17 @@ class TestSailfishReproduction(unittest.TestCase):
             self.assertLess(py, H)
 
 
-# ── Sailfish hunger initialization ───────────────────────────────────────────
+# ── Sailfish starting reserve ────────────────────────────────────────────────
 
 class TestSailfishSpawnInit(unittest.TestCase):
-    """Verify that every sailfish spawn path always starts with hunger_timer = 0."""
+    """Verify that every spawn path starts a sailfish with the normal reserve."""
 
-    def test_startup_sailfish_hunger_zero(self):
-        """Startup-created sailfish all begin with hunger_timer = 0."""
-        cfg = SimConfig(
-            num_sailfish=5,
-            sailfish_initial_hunger_time=40.0,  # ignored: hunger is always 0
-            sailfish_starvation_time=30.0,
-        )
-        sim = Simulation(cfg)
-        for sf in sim.sailfish:
-            self.assertAlmostEqual(
-                sf.hunger_timer, 0.0, places=9,
-                msg=f"startup sailfish hunger_timer must be 0.0, got {sf.hunger_timer}",
-            )
-
-    def test_manually_added_sailfish_hunger_zero(self):
-        """Sailfish added via add_sailfish() always start with hunger_timer = 0."""
-        cfg = SimConfig(
-            num_sailfish=0,
-            sailfish_initial_hunger_time=40.0,
-            sailfish_starvation_time=30.0,
-            sailfish_starvation_enabled=True,
-        )
-        sim = Simulation(cfg)
-        sim.add_sailfish(3)
-        for sf in sim.sailfish:
-            self.assertAlmostEqual(sf.hunger_timer, 0.0, places=9,
-                                   msg="add_sailfish() must produce sailfish with hunger_timer = 0")
-
-    def test_reproduction_offspring_hunger_zero(self):
-        """Reproduction-created sailfish always start with hunger_timer = 0."""
-        sim = _make_sailfish_reproduction_sim(threshold=1, initial_food=1.0)
-        sim.update(1 / 60)
-        self.assertEqual(len(sim.sailfish), 2, "Expected one offspring")
-        offspring = sim.sailfish[1]
-        self.assertAlmostEqual(offspring.hunger_timer, 0.0, places=9,
-                               msg="Reproduction offspring must start with hunger_timer = 0")
-
-    def test_hunger_zero_regardless_of_initial_hunger_time_config(self):
-        """hunger_timer is always 0 regardless of sailfish_initial_hunger_time in config."""
-        from sim.sailfish import Sailfish
-        for initial_hunger in (0.0, 10.0, 30.0, 50.0, 100.0):
-            cfg = SimConfig(
-                num_sardines=0, num_sailfish=0, num_algae=0,
-                sailfish_initial_hunger_time=initial_hunger,
-                sailfish_starvation_time=30.0,
-                sailfish_starvation_enabled=True,
-            )
-            sim = Simulation(cfg)
-            sf = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-            self.assertAlmostEqual(
-                sf.hunger_timer, 0.0, places=9,
-                msg=f"hunger_timer must be 0 even when sailfish_initial_hunger_time={initial_hunger}",
-            )
-
-    def test_fresh_sailfish_survive_starvation_enabled(self):
-        """Fresh sailfish (hunger=0) do not die immediately even with starvation enabled."""
-        cfg = SimConfig(
-            num_sailfish=5,
-            sailfish_starvation_time=30.0,
-            sailfish_starvation_enabled=True,
-            sardine_starvation_time=0.0,
-            num_sardines=0,
-            num_algae=0,
-        )
-        sim = Simulation(cfg)
-        initial_count = len(sim.sailfish)
-        # Run 30 frames (0.5 s simulated) — well below the 30 s starvation time.
-        for _ in range(30):
-            sim.update(1 / 60)
-        self.assertEqual(
-            len(sim.sailfish), initial_count,
-            "Fresh sailfish must not die in the first 0.5 s with starvation_time=30 s",
-        )
-
-    def test_all_spawn_paths_consistent(self):
-        """Startup, add_sailfish(), and reproduction all produce hunger_timer = 0."""
+    def test_all_spawn_paths_start_alike(self):
+        """Startup, add_sailfish(), and reproduction all produce a hungry fish halfway
+        between the marks that survives its first steps with starvation on."""
         cfg = SimConfig(
             num_sailfish=2,
-            sailfish_initial_hunger_time=40.0,
-            sailfish_starvation_time=0.0,   # disable starvation so only reproduction is active
+            sailfish_starvation_enabled=True,
             sailfish_eat_threshold=1,
             sailfish_reproduction_enabled=True,
             num_sardines=0, num_algae=0,
@@ -5091,114 +5001,27 @@ class TestSailfishSpawnInit(unittest.TestCase):
             sailfish_min_speed=0.0,
         )
         sim = Simulation(cfg)
-        # Path 1: startup
-        for sf in sim.sailfish:
-            self.assertAlmostEqual(sf.hunger_timer, 0.0, places=9,
-                                   msg="startup sailfish: hunger must be 0")
-        # Path 2: add_sailfish
         sim.add_sailfish(2)
-        for sf in sim.sailfish[2:]:
-            self.assertAlmostEqual(sf.hunger_timer, 0.0, places=9,
-                                   msg="add_sailfish sailfish: hunger must be 0")
-        # Path 3: reproduction (food_counter >= threshold)
+        for sf in sim.sailfish:
+            self.assertEqual((sf.energy.reserve, sf.energy.sated, sf.energy.exhausted),
+                             (70.0, False, False))
         sim.sailfish[0].food_counter = 1.0
         sim.update(1 / 60)
-        born = sim._sailfish_born
-        self.assertTrue(born, "Expected at least one reproduced offspring")
-        for sf in born:
-            self.assertAlmostEqual(sf.hunger_timer, 0.0, places=9,
-                                   msg="reproduced sailfish: hunger must be 0")
+        self.assertEqual(len(sim._sailfish_born), 1, "Expected one offspring")
+        born = sim._sailfish_born[0]
+        self.assertEqual((born.energy.reserve, born.energy.sated), (70.0, False))
+        for _ in range(30):
+            sim.update(1 / 60)
+        self.assertEqual((len(sim.sailfish), sim.stats_sailfish_starvations), (5, 0))
 
 
 # ── Sailfish ecology toggles ──────────────────────────────────────────────────
 
 class TestSailfishToggles(unittest.TestCase):
-    """Tests for sailfish_starvation_enabled and sailfish_reproduction_enabled toggles."""
+    """Tests for the sailfish_reproduction_enabled toggle, and for saving both toggles.
 
-    # ── sailfish_starvation_enabled ───────────────────────────────────
-
-    def test_starvation_toggle_false_prevents_death(self):
-        """sailfish_starvation_enabled=False: sailfish with hunger above threshold survives."""
-        from sim.sailfish import Sailfish
-
-        cfg = SimConfig(
-            num_sardines=0, num_sailfish=0, num_algae=0,
-            sailfish_initial_hunger_time=0.0,
-            sailfish_starvation_time=5.0,
-            sailfish_starvation_enabled=False,  # disabled
-            sardine_starvation_time=0.0,
-            sardine_eat_threshold=0,
-            sailfish_min_speed=0.0,
-            weight_separation=0.0, weight_alignment=0.0,
-            weight_cohesion=0.0, weight_noise=0.0,
-            weight_algae_separation=0.0, weight_algae_alignment=0.0,
-            weight_algae_cohesion=0.0, weight_algae_noise=0.0,
-            weight_pursuit=0.0, weight_flee=0.0,
-        )
-        sim = Simulation(cfg)
-        sf = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        sf.hunger_timer = 5.1   # above threshold — would die if starvation were on
-        sim.sailfish.append(sf)
-        sim.update(1 / 60)
-        self.assertIn(sf, sim.sailfish,
-                      "Sailfish must survive when sailfish_starvation_enabled=False")
-        self.assertEqual(sim.stats_sailfish_starvations, 0)
-
-    def test_starvation_toggle_true_allows_death(self):
-        """sailfish_starvation_enabled=True (default): sailfish above threshold dies."""
-        from sim.sailfish import Sailfish
-
-        cfg = SimConfig(
-            num_sardines=0, num_sailfish=0, num_algae=0,
-            sailfish_initial_hunger_time=0.0,
-            sailfish_starvation_time=5.0,
-            sailfish_starvation_enabled=True,
-            sardine_starvation_time=0.0,
-            sardine_eat_threshold=0,
-            sailfish_min_speed=0.0,
-            weight_separation=0.0, weight_alignment=0.0,
-            weight_cohesion=0.0, weight_noise=0.0,
-            weight_algae_separation=0.0, weight_algae_alignment=0.0,
-            weight_algae_cohesion=0.0, weight_algae_noise=0.0,
-            weight_pursuit=0.0, weight_flee=0.0,
-        )
-        sim = Simulation(cfg)
-        sf = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        sf.hunger_timer = 5.1
-        sim.sailfish.append(sf)
-        sim.update(1 / 60)
-        self.assertNotIn(sf, sim.sailfish,
-                         "Sailfish must die when sailfish_starvation_enabled=True and hunger exceeds threshold")
-        self.assertEqual(sim.stats_sailfish_starvations, 1)
-
-    def test_starvation_toggle_via_apply_config(self):
-        """Toggle starvation off via apply_config() takes effect on the next update()."""
-        import dataclasses
-        from sim.sailfish import Sailfish
-
-        cfg = SimConfig(
-            num_sardines=0, num_sailfish=0, num_algae=0,
-            sailfish_initial_hunger_time=0.0,
-            sailfish_starvation_time=5.0,
-            sailfish_starvation_enabled=True,
-            sardine_starvation_time=0.0,
-            sardine_eat_threshold=0,
-            sailfish_min_speed=0.0,
-            weight_separation=0.0, weight_alignment=0.0,
-            weight_cohesion=0.0, weight_noise=0.0,
-            weight_algae_separation=0.0, weight_algae_alignment=0.0,
-            weight_algae_cohesion=0.0, weight_algae_noise=0.0,
-            weight_pursuit=0.0, weight_flee=0.0,
-        )
-        sim = Simulation(cfg)
-        sf = Sailfish(100.0, 100.0, 0.0, 0.0, cfg, sim._grid)
-        sf.hunger_timer = 5.1
-        sim.sailfish.append(sf)
-
-        sim.apply_config(dataclasses.replace(cfg, sailfish_starvation_enabled=False))
-        sim.update(1 / 60)
-        self.assertIn(sf, sim.sailfish,
-                      "apply_config(sailfish_starvation_enabled=False) must disable starvation immediately")
+    What sailfish_starvation_enabled does is tested in TestSailfishStarvation.
+    """
 
     # ── sailfish_reproduction_enabled ────────────────────────────────
 
@@ -5211,8 +5034,7 @@ class TestSailfishToggles(unittest.TestCase):
             sailfish_eat_threshold=1,
             sailfish_reproduction_enabled=False,  # disabled
             sailfish_min_speed=0.0,
-            sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_starvation_time=0.0,
             sardine_initial_hunger_time=0.0,
             weight_separation=0.0, weight_alignment=0.0,
@@ -5239,8 +5061,7 @@ class TestSailfishToggles(unittest.TestCase):
             sailfish_eat_threshold=1,
             sailfish_reproduction_enabled=True,
             sailfish_min_speed=0.0,
-            sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_starvation_time=0.0,
             sardine_initial_hunger_time=0.0,
             weight_separation=0.0, weight_alignment=0.0,
@@ -5268,8 +5089,7 @@ class TestSailfishToggles(unittest.TestCase):
             sailfish_eat_threshold=1,
             sailfish_reproduction_enabled=False,
             sailfish_min_speed=0.0,
-            sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_starvation_time=0.0,
             sardine_initial_hunger_time=0.0,
             weight_separation=0.0, weight_alignment=0.0,
@@ -5578,7 +5398,7 @@ class TestMousePredator(unittest.TestCase):
             weight_algae_cohesion=0.0, weight_algae_noise=0.0,
             weight_pursuit=0.0,
             sardine_starvation_time=0.0,
-            sailfish_starvation_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_min_speed=0.0,
             sailfish_min_speed=0.0,
         )
@@ -5929,8 +5749,7 @@ def _make_sf_pair(
         radius_sailfish_separation=sep_radius,
         radius_sailfish_alignment=ali_radius,
         radius_sailfish_cohesion=coh_radius,
-        sailfish_starvation_time=0.0,
-        sailfish_initial_hunger_time=0.0,
+        sailfish_starvation_enabled=False,
         sardine_starvation_time=0.0,
         sardine_initial_hunger_time=0.0,
     )
@@ -6130,8 +5949,7 @@ class TestSailfishFlocking(unittest.TestCase):
             num_sailfish=0, num_sardines=0, num_algae=0,
             sailfish_eat_threshold=1,
             sailfish_reproduction_enabled=True,
-            sailfish_starvation_time=0.0,
-            sailfish_initial_hunger_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_starvation_time=0.0,
             sailfish_min_speed=0.0,
             weight_pursuit=0.0, weight_flee=0.0,
@@ -6205,7 +6023,7 @@ class TestSailfishFlocking(unittest.TestCase):
             sailfish_max_speed=250.0,
             sailfish_min_speed=0.0,
             sailfish_max_force=200.0,
-            sailfish_starvation_time=0.0,
+            sailfish_starvation_enabled=False,
             sardine_starvation_time=0.0,
         )
         sim = Simulation(cfg)
@@ -6641,7 +6459,6 @@ class TestSailfishBaitballCooperation(unittest.TestCase):
             num_algae=0,
             algae_respawn_rate=0.0,
             sardine_starvation_time=0.0,
-            sailfish_starvation_time=0.0,
             sailfish_reproduction_enabled=False,
             sailfish_starvation_enabled=False,
             sardine_eat_threshold=0,
@@ -6802,7 +6619,6 @@ class TestSailfishTargetDecision(unittest.TestCase):
             num_sailfish=0,
             num_algae=0,
             sardine_starvation_time=0.0,
-            sailfish_starvation_time=0.0,
             sailfish_reproduction_enabled=False,
             sailfish_starvation_enabled=False,
             sardine_eat_threshold=0,

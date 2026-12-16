@@ -17,6 +17,21 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-16: The energy reserve replaces the hunger timer of sailfish (rules-based sailfish).
+  Why: two systems described the same thing. A timer counted seconds since the last capture and decided starvation, while the energy reserve recorded what a fish had gained and spent. A sated fish with a full reserve could starve. Now the reserve alone decides. Sardines have no energy reserve and keep their own `hunger_timer`.
+  What changed:
+
+  1. **Removed** — `Sailfish.hunger_timer` and the settings `sailfish_starvation_time`, `sailfish_initial_hunger_time` (never had an effect), and `sailfish_energy_enabled`. Every sailfish now always has a running account ([sim/energy.py](sim/energy.py)).
+  2. **Starvation** — [sim/simulation.py](sim/simulation.py): with `sailfish_starvation_enabled`, a sailfish dies in the first step that its reserve cannot pay in full (`EnergyAccount.exhausted`), unless a capture credited in that step pays the rest. The meal settles this shortfall first (`settled`) and only then fills the reserve; a meal that is too small does not save the fish. There is no new time or threshold. With starvation off, the fish lives on and the unpaid cost is recorded (`unmet`).
+  3. **Hunger in decisions** — [sim/sailfish.py](sim/sailfish.py): `sailfish_target_hunger_weight` now multiplies the empty share of the reserve (`EnergyAccount.hunger()`). It matters only for the choice between a single sardine and a baitball.
+  4. **Saved files** — [config/config_io.py](config/config_io.py): old files load, and nothing is written until you save. Energy reserve off → sated speed 1.0, because it had no effect. Starvation time 0 → starvation off. Any other starvation time is dropped.
+  5. **Menu and HUD** — rows "Energy reserve" and "Sailfish starve" are gone; "SF starvation" explains the rule. The HUD shows the mean reserve and the number of sated sailfish instead of seconds since the last meal.
+  6. **Tests** — [tests/tests.py](tests/tests.py): `TestSailfishStarvation` rewritten (11 tests), old-file loading, HUD text, spawn paths. Tests of the removed timer are gone.
+
+  Changed default behavior: (a) by default sailfish starved 14 s after the last capture; now they starve when the reserve is empty. Without food that takes a new fish about 17 s at cruise speed and a full one 35 s, longer when slow, shorter when bursting. (b) With baitballs on, the choice between a single sardine and a baitball uses the reserve. Everything else is unchanged.
+  Not changed: births still count captures and cost no energy; a newborn starts with the normal reserve.
+  Verified: 383/383 tests (391 before: 27 tests of the timer and its settings removed, 19 tests of the reserve rules added). Step by step identical to commit 1458dfa in 10 cases without starvation or baitball choice (CPU and GPU), 4 of them repeated after the last change; 24 of 24 planted faults found; menu and HUD checked in the real window.
+
 - 2026-12-16: Optional preference for sardines within quick reach (rules-based sailfish).
   Why: in recorded hunts a sailfish often chose a sardine it could reach only after a long turn, although another lay within about a second. The target score ignores the fish's own speed and heading. Off by default, so default behavior is unchanged.
   What changed:
@@ -40,7 +55,7 @@ Use supporting files for detail:
   5. **Menu** — [config/config_menu.py](config/config_menu.py): rows "Energy reserve" and "Sated speed" below "Handling speed". On/off rows can now carry an explanation. "Sailfish starve" got one, because sated fish can starve.
   6. **Tests** — [tests/tests.py](tests/tests.py): `TestSailfishEnergy` (27 tests).
 
-  Known conflict: starvation counts seconds since the last capture, not energy. A sated fish that rests longer than `sailfish_starvation_time` can starve with a full reserve.
+  Known conflict (resolved by the entry "The energy reserve replaces the hunger timer" above): starvation counts seconds since the last capture, not energy. A sated fish that rests longer than `sailfish_starvation_time` can starve with a full reserve.
   Verification: full suite `python -m unittest tests.tests` → **373/373 pass**. With the mechanism off, and with tracking on but no speed limit, per-step state hashes match commit `c0f1371` in 13 cases on the CPU and GPU prey-force paths.
 
 - 2026-12-15: Slower swimming while handling a capture (rules-based sailfish).
@@ -628,10 +643,10 @@ Sailfish:
 - RECOVER: post-burst/strike recovery; exits to ORBIT_BAITBALL when baitball context remains valid, otherwise to TRACK_SCHOOL/TARGET_LOCK.
 - Capture handling time (`sailfish_capture_handling_time`, default 0 = off): after a credited capture the fish cannot capture again for this long. It keeps swimming, targeting, bursting, and scaring sardines. It is independent of RECOVER, which follows a burst and changes movement.
 - Handling speed (`sailfish_handling_speed_mult`, default 1.0 = off): while the handling timer runs, limits the fish's speed to this share of cruise speed in every state, bursts included, but never below `sailfish_min_speed`. It reads only the fish's own timer.
-- Energy reserve (`sailfish_energy_enabled`, default off; [sim/energy.py](sim/energy.py)): swimming drains a reserve, captures fill it. A fish is sated from reaching `sailfish_energy_sated_above` until it falls to `sailfish_energy_hungry_below`. With `sailfish_sated_speed_mult` below 1.0 a sated fish swims slower, as with Handling speed; otherwise the reserve is only tracked. A sated fish still eats what it reaches. No fish knows another fish's reserve.
+- Energy reserve (always on; [sim/energy.py](sim/energy.py)): swimming drains a reserve, captures fill it. It is the only hunger mechanism of sailfish. A fish is sated from reaching `sailfish_energy_sated_above` until it falls to `sailfish_energy_hungry_below`. With `sailfish_sated_speed_mult` below 1.0 (default 1.0 = off) a sated fish swims slower, as with Handling speed. A sated fish still eats what it reaches. No fish knows another fish's reserve.
+- Starvation (`sailfish_starvation_enabled`, default on): a sailfish dies when its reserve cannot pay for the step and no meal in that step covers the rest. Births count captures (`sailfish_eat_threshold`) and do not touch the reserve.
 - Capture ownership (`sailfish_unique_capture_ownership`, default off): when on, or when a handling time is set, a sardine reached by two sailfish in one step feeds only the first in update order. When off, both are credited (original rule).
 - Cooperative herding: each frame `simulation.py` detects dense sardine clusters (`_detect_baitballs`) and pushes `_BaitballInfo` to each sailfish. Sailfish in ORBIT_BAITBALL use stable slot assignment + orbit rotation to maintain distributed pressure.
-- All existing ecology (eating, hunger, starvation, reproduction, soft cap) is unchanged.
 - HUD shows per-state counts `[P# T# O# L# B# X# R#]` and baitball/orbit/strike debug counters at 4 Hz.
 
 Algae:
@@ -681,8 +696,8 @@ Runtime menu:
 - PERFORMANCE: frame timing HUD toggle, baitball detect interval, GPU sardine forces toggle.
 - POWER MANAGEMENT: prevent system sleep toggle.
 - Visible rows: 16, with scrolling indicators.
-- A row can carry an explanation (`help_text` of `_MenuItem` and `_ToggleItem`), shown below the panel while it is selected. Currently used by SAILFISH — HUNTING → Tgt reach wt, and by ECOLOGY → Capture handling, Handling speed, Energy reserve, Sated speed, and Sailfish starve.
-- The energy values other than the switch and the sated speed have no menu row. Set them in [config/config.py](config/config.py) or [boids_overrides.json](boids_overrides.json).
+- A row can carry an explanation (`help_text` of `_MenuItem` and `_ToggleItem`), shown below the panel while it is selected. Currently used by SAILFISH — HUNTING → Tgt reach wt, and by ECOLOGY → Capture handling, Handling speed, Sated speed, and SF starvation.
+- The energy values other than the sated speed have no menu row. Set them in [config/config.py](config/config.py) or [boids_overrides.json](boids_overrides.json).
 - `sailfish_unique_capture_ownership` has no menu row. Set it in [config/config.py](config/config.py) or [boids_overrides.json](boids_overrides.json).
 
 Sardine color controls in menu:

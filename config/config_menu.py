@@ -318,22 +318,17 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
               help_text="Speed limit during capture handling, as a share of "
                         "Sailfish speed. Also limits bursts. "
                         "Never below the minimum speed. 1 = off."),
-    _ToggleItem("Energy reserve", "sailfish_energy_enabled",
-                help_text="Each sailfish keeps an energy reserve: swimming drains "
-                          "it, captures fill it. It changes nothing until "
-                          "Sated speed is below 1."),
     _MenuItem("Sated speed",     "sailfish_sated_speed_mult", 0.01, 0.1, 0.1, 1.0,
               decimals=2,
-              help_text="Speed limit of a sated fish, as a share of Sailfish "
-                        "speed. Also limits bursts. Never below the minimum "
-                        "speed. Needs Energy reserve. 1 = off."),
+              help_text="Speed limit of a fish with a well-filled energy "
+                        "reserve, as a share of Sailfish speed. Also limits "
+                        "bursts. Never below the minimum speed. 1 = off."),
     _MenuItem("Sailfish repro",  "sailfish_eat_threshold",   1.0,   5.0,   0.0,   75.0),
-    _MenuItem("Sailfish starve", "sailfish_starvation_time", 1.0,  30.0,   0.0,  600.0,
-              help_text="Seconds without a capture until a sailfish starves. "
-                        "The energy reserve plays no part: a sated fish can "
-                        "starve too. 0 = off."),
     _MenuItem("Sailfish max",    "sailfish_max_count",       1.0,   5.0,   0.0,  200.0),
-    _ToggleItem("SF starvation", "sailfish_starvation_enabled"),
+    _ToggleItem("SF starvation", "sailfish_starvation_enabled",
+                help_text="A sailfish dies when its energy reserve is empty. "
+                          "Swimming drains the reserve, captures fill it. "
+                          "Off = it swims on with an empty reserve."),
     _ToggleItem("SF repro",      "sailfish_reproduction_enabled"),
 
     # ── Debug visualization ────────────────────────────────────────────

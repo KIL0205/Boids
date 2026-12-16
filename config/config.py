@@ -1018,9 +1018,11 @@ class SimConfig:
     # fish, nudging locks toward exposed edge fish.
     sailfish_target_edge_weight: float = 0.7
 
-    # Hunger-to-aggression coupling for target decisions.  Scales both
-    # individual-target and baitball-choice scores by hunger_timer /
-    # sailfish_starvation_time (clamped to [0,1]).
+    # Hunger in target decisions.  Hunger is the empty share of the energy
+    # reserve: 0 = full, 1 = empty.  It adds weight * hunger to the score of every
+    # single sardine and half of that to the score of a baitball.  So it never
+    # changes which sardine ranks first; a hungrier fish only leans more towards a
+    # single sardine when there is also a baitball.
     sailfish_target_hunger_weight: float = 0.45
 
     # Shared-target penalty: score subtraction per nearby sailfish already
@@ -1368,13 +1370,13 @@ class SimConfig:
     # cost of one second at rest.  These are simulation units, not calories; no
     # reserve, meal value, or hunger level has been measured for sailfish, so all
     # values below are exploratory.
-    # False disables the mechanism.  True alone only keeps the account: movement
-    # and captures stay exactly the same until sailfish_sated_speed_mult is below
-    # 1.0.  While off, nothing is charged or credited; switching on again goes on
-    # from the same reserve.  A new fish starts halfway between the two marks, hungry.
-    # Starvation and reproduction do not read the reserve: a sated fish that has not
-    # eaten for sailfish_starvation_time still starves.
-    sailfish_energy_enabled: bool = False
+    # The reserve is always kept, and it is the only measure of how well fed a
+    # sailfish is.  A new fish starts halfway between the two marks, hungry.
+    # What reads it, each with its own setting:
+    #     swimming speed while sated    sailfish_sated_speed_mult (1.0 = not read)
+    #     single sardine or baitball    sailfish_target_hunger_weight (0 = not read)
+    #     starvation                    sailfish_starvation_enabled (False = not read)
+    # Reproduction counts captures and neither reads nor spends the reserve.
 
     # Economical swimming while sated.  A sated fish cannot swim faster than
     #     max(sailfish_min_speed, sailfish_max_speed * sailfish_sated_speed_mult)
@@ -1382,7 +1384,7 @@ class SimConfig:
     # bursts, scares sardines, and eats what comes within reach.  Steering aims at
     # the current limit, as in every state.  If the handling limit applies as well,
     # the lower one counts.
-    # 1.0 disables the limit.  Must be > 0 and <= 1.  Needs sailfish_energy_enabled.
+    # 1.0 disables the limit.  Must be > 0 and <= 1.
     sailfish_sated_speed_mult: float = 1.0
 
     # Units added per credited capture.  Must be > 0.  A sardine feeds at most one
@@ -1404,20 +1406,6 @@ class SimConfig:
     sailfish_energy_sated_above: float = 100.0
     sailfish_energy_capacity: float = 140.0
 
-    # How long (seconds) a sailfish can go without eating before it dies.
-    # Apex predators need a longer runway than sardines (sardines starve in
-    # 30 s; sailfish in 14 s at default — tuned for the active override
-    # scenario where sardines are plentiful).  Set to 0.0 to disable
-    # sailfish starvation.  Shorter values put more predation pressure on the
-    # simulation to maintain ecosystem balance.
-    sailfish_starvation_time: float = 14.0
-
-    # Initial hunger_timer for a newly-spawned sailfish (seconds).  Must be
-    # strictly less than sailfish_starvation_time.  Staggers earliest-possible
-    # starvation deaths across the initial population so they don't all die
-    # simultaneously on the first hunt failure.
-    sailfish_initial_hunger_time: float = 7.0
-
     # Number of sardines a sailfish must eat before reproducing (producing one
     # offspring).  Set to 0 to disable sailfish reproduction.  With the
     # default of 40 and typical kill rates of ~1 sardine per hunt cycle,
@@ -1425,9 +1413,11 @@ class SimConfig:
     # growth slow and ecosystem-stable.
     sailfish_eat_threshold: int = 40
 
-    # Runtime toggle for sailfish starvation.  When False the starvation
-    # ecology pass is skipped entirely each frame, regardless of hunger_timer
-    # values.  Useful for studying predation without population collapse.
+    # Sailfish starvation.  When True, a sailfish dies in the first step that its
+    # energy reserve cannot pay in full, unless a capture credited in that same step
+    # covers the rest.  When False, a fish with an empty reserve lives and swims on,
+    # and the cost it could not pay is recorded (EnergyAccount.unmet).  Dying at
+    # once is a simple population rule, not a measured property of sailfish.
     sailfish_starvation_enabled: bool = True
 
     # Runtime toggle for sailfish reproduction.  When False no offspring are
@@ -1593,9 +1583,6 @@ class SimConfig:
         validate_capture_handling_time(self.sailfish_capture_handling_time)
         validate_handling_speed_mult(self.sailfish_handling_speed_mult)
         validate_target_reach_weight(self.sailfish_target_reach_weight)
-        if not isinstance(self.sailfish_energy_enabled, bool):
-            raise TypeError("sailfish_energy_enabled must be a bool, "
-                            f"got {self.sailfish_energy_enabled!r}")
         for name in ENERGY_RANGES:
             validate_energy_setting(name, getattr(self, name))
         validate_energy_marks(self.sailfish_energy_hungry_below,

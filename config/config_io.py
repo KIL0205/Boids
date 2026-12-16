@@ -68,6 +68,9 @@ _SUPERSEDED_FIELDS: frozenset[str] = frozenset({
     "use_velocity_coloring",   # → sardine_color_driver/palette split
     "sardine_color_mode",      # → sardine_color_driver + sardine_color_palette
     "sailfish_color",          # → sailfish_color_mode ("default")
+    "sailfish_energy_enabled",       # reserves are always kept; False → sated speed 1.0
+    "sailfish_starvation_time",      # sailfish starve by reserve; 0 → starvation off
+    "sailfish_initial_hunger_time",  # never had an effect
 })
 
 # Valid string option sets for sardine color driver/palette fields.
@@ -221,6 +224,15 @@ def load_overrides() -> dict[str, Any]:
     # "sailfish_color" was a tuple field; "sailfish_color_mode" is its string
     # replacement.  If only the old key is present, the default ("default") is
     # used automatically — no explicit migration needed.
+
+    # Sailfish energy reserves used to have an on/off switch, and starvation used
+    # to count seconds since the last capture.  Whatever such a file had switched
+    # off stays off.
+    if raw.get("sailfish_energy_enabled") is False:
+        result["sailfish_sated_speed_mult"] = 1.0
+    old_time = raw.get("sailfish_starvation_time")
+    if isinstance(old_time, (int, float)) and not isinstance(old_time, bool) and old_time <= 0:
+        result["sailfish_starvation_enabled"] = False
 
     for key, value in raw.items():
         if key in _RUNTIME_FIELDS or key in _SUPERSEDED_FIELDS:
