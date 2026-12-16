@@ -27,6 +27,7 @@ session, use the in-app Save (S key) to write the current state back to
 """
 
 import math
+import numbers
 from dataclasses import dataclass
 
 
@@ -66,6 +67,62 @@ def validate_handling_speed_mult(mult: float) -> None:
     if not 0.0 < mult <= 1.0:
         raise ValueError(
             f"sailfish_handling_speed_mult must be > 0 and <= 1, got {mult!r}"
+        )
+
+
+# Allowed range of each numeric energy setting: smallest value, whether it is
+# itself allowed, and largest value.  The upper bound of 1e6 units is far beyond any
+# sensible reserve; it keeps single steps from vanishing in rounding.
+ENERGY_RANGES: dict[str, tuple[float, bool, float]] = {
+    "sailfish_sated_speed_mult": (0.0, False, 1.0),
+    "sailfish_energy_per_capture": (0.0, False, 1e6),
+    "sailfish_energy_speed_cost": (0.0, True, 1e6),
+    "sailfish_energy_hungry_below": (0.0, True, 1e6),
+    "sailfish_energy_sated_above": (0.0, False, 1e6),
+    "sailfish_energy_capacity": (0.0, False, 1e6),
+}
+
+
+def validate_energy_setting(name: str, value: float) -> None:
+    """Check one numeric energy setting of ``SimConfig`` on its own.
+
+    Args:
+        name: Field name, one of the keys of ``ENERGY_RANGES``.
+        value: Proposed value.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *value* is not a real number, or is a bool.
+        ValueError: If *value* is NaN, infinite, or outside the field's range.
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(f"{name} must be a number, got {value!r}")
+    low, low_allowed, high = ENERGY_RANGES[name]
+    if not (low < value <= high or (low_allowed and value == low)):      # rejects NaN too
+        raise ValueError(f"{name} must be {'>=' if low_allowed else '>'} {low:g} "
+                         f"and <= {high:g}, got {value!r}")
+
+
+def validate_energy_marks(hungry_below: float, sated_above: float, capacity: float) -> None:
+    """Check that the three reserve marks of ``SimConfig`` fit together.
+
+    Args:
+        hungry_below: ``sailfish_energy_hungry_below``.
+        sated_above: ``sailfish_energy_sated_above``.
+        capacity: ``sailfish_energy_capacity``.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        ValueError: Unless hungry_below < sated_above <= capacity.
+    """
+    if not hungry_below < sated_above <= capacity:
+        raise ValueError(
+            "sailfish energy marks must satisfy hungry_below < sated_above <= "
+            f"capacity, got {hungry_below!r}, {sated_above!r}, {capacity!r}"
         )
 
 
@@ -1266,6 +1323,49 @@ class SimConfig:
     # been measured for sailfish.  Live changes apply from the next step.
     sailfish_handling_speed_mult: float = 1.0
 
+    # ── Energy reserve of each sailfish (sim/energy.py) ─────────────────
+    # One bounded reserve per fish.  Every step of dt seconds costs
+    #     dt * (1 + sailfish_energy_speed_cost * (speed / 250)^3)
+    # and a credited capture adds sailfish_energy_per_capture.  One unit is the
+    # cost of one second at rest.  These are simulation units, not calories; no
+    # reserve, meal value, or hunger level has been measured for sailfish, so all
+    # values below are exploratory.
+    # False disables the mechanism.  True alone only keeps the account: movement
+    # and captures stay exactly the same until sailfish_sated_speed_mult is below
+    # 1.0.  While off, nothing is charged or credited; switching on again goes on
+    # from the same reserve.  A new fish starts halfway between the two marks, hungry.
+    # Starvation and reproduction do not read the reserve: a sated fish that has not
+    # eaten for sailfish_starvation_time still starves.
+    sailfish_energy_enabled: bool = False
+
+    # Economical swimming while sated.  A sated fish cannot swim faster than
+    #     max(sailfish_min_speed, sailfish_max_speed * sailfish_sated_speed_mult)
+    # in any state, bursts included.  No other rule changes: it still picks targets,
+    # bursts, scares sardines, and eats what comes within reach.  Steering aims at
+    # the current limit, as in every state.  If the handling limit applies as well,
+    # the lower one counts.
+    # 1.0 disables the limit.  Must be > 0 and <= 1.  Needs sailfish_energy_enabled.
+    sailfish_sated_speed_mult: float = 1.0
+
+    # Units added per credited capture.  Must be > 0.  A sardine feeds at most one
+    # reserve.  When sailfish_unique_capture_ownership is off, the original rule also
+    # gives food for a sardine that a partner took, or that starved, in the same step;
+    # such food adds no energy.
+    sailfish_energy_per_capture: float = 20.0
+
+    # Extra units per second at 250 px/s.  Must be >= 0; 0 charges time only.  The
+    # reference speed is fixed and does not follow sailfish_max_speed.
+    sailfish_energy_speed_cost: float = 3.0
+
+    # A fish becomes sated when its reserve reaches sated_above, and hungry again
+    # when it falls to hungry_below; in between it stays what it was.  Anything
+    # above capacity is lost and counted.
+    # Must satisfy 0 <= hungry_below < sated_above <= capacity.  Live changes: a
+    # lower capacity cuts the reserve at once; new marks act after the next step.
+    sailfish_energy_hungry_below: float = 40.0
+    sailfish_energy_sated_above: float = 100.0
+    sailfish_energy_capacity: float = 140.0
+
     # How long (seconds) a sailfish can go without eating before it dies.
     # Apex predators need a longer runway than sardines (sardines starve in
     # 30 s; sailfish in 14 s at default — tuned for the active override
@@ -1446,11 +1546,21 @@ class SimConfig:
 
         Raises:
             ValueError: If ``sailfish_capture_handling_time`` is negative,
-                infinite, or NaN, or if ``sailfish_handling_speed_mult`` is not
-                above 0 and at most 1.
+                infinite, or NaN, if ``sailfish_handling_speed_mult`` is not
+                above 0 and at most 1, if an energy setting is out of range, or
+                if the energy marks do not fit together.
+            TypeError: If one of these settings has the wrong type.
         """
         validate_capture_handling_time(self.sailfish_capture_handling_time)
         validate_handling_speed_mult(self.sailfish_handling_speed_mult)
+        if not isinstance(self.sailfish_energy_enabled, bool):
+            raise TypeError("sailfish_energy_enabled must be a bool, "
+                            f"got {self.sailfish_energy_enabled!r}")
+        for name in ENERGY_RANGES:
+            validate_energy_setting(name, getattr(self, name))
+        validate_energy_marks(self.sailfish_energy_hungry_below,
+                              self.sailfish_energy_sated_above,
+                              self.sailfish_energy_capacity)
 
 
 # Module-level default instance — import this everywhere.

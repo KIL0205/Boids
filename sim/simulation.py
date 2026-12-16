@@ -594,10 +594,15 @@ class Simulation:
         # Sailfish hunger timer was deferred from Stage 8.6; incremented here
         # (Stage 8.7) before the eating pass so a sailfish that eats this
         # frame has its timer reset AFTER the increment (net = reset to 0).
+        energy_enabled = self.config.sailfish_energy_enabled
         if self.sailfish:
             for sf in self.sailfish:
                 sf.hunger_timer += dt
                 sf.age += dt
+                # Energy reserve: charge this step at the speed just swum, before
+                # the eating pass can credit a capture (order: sim/energy.py).
+                if energy_enabled:
+                    sf.energy.spend(sf.speed, dt, self.config.sailfish_energy_speed_cost)
                 # Capture handling time.  It runs here, before the eating pass
                 # that sets it, so a new timer is never shortened by the step of
                 # its own capture.  The tolerance absorbs the rounding residue of
@@ -725,8 +730,14 @@ class Simulation:
                         self.stats_contested_captures += 1
                     # is_alive is False for a sardine that starved in this step;
                     # it is still in the grid but was already removed.
-                    if unique_ownership and (prey in to_remove or not prey.is_alive):
+                    first_owner = prey not in to_remove and prey.is_alive
+                    if unique_ownership and not first_owner:
                         continue
+                    # A sardine feeds one reserve, even when the original rule
+                    # credits two sailfish with it.
+                    if energy_enabled and first_owner:
+                        sf.energy.gain(self.config.sailfish_energy_per_capture,
+                                       self.config.sailfish_energy_capacity)
                     to_remove.add(prey)
                     sf.food_counter += 1
                     sf.hunger_timer = 0.0
@@ -737,6 +748,13 @@ class Simulation:
                     _s.is_alive = False   # notify sailfish of target death
                 self.sardines = [s for s in self.sardines if s not in to_remove]
                 self.stats_sardines_eaten += len(to_remove)
+
+        # Hunger state: once per step, after spending and eating.  A change lowers
+        # or lifts the speed limit from the next step on.
+        if energy_enabled:
+            for sf in self.sailfish:
+                sf.energy.update_sated(self.config.sailfish_energy_hungry_below,
+                                       self.config.sailfish_energy_sated_above)
 
         # Sailfish starvation: runs after eating so a sailfish that just killed
         # (hunger_timer=0) can never starve the same frame.
@@ -1821,7 +1839,8 @@ class Simulation:
         Target lock, burst, and baitball timers are cleared.  A running capture
         handling timer continues, limited to the new
         ``sailfish_capture_handling_time``: a longer setting applies from the
-        next capture, a shorter one at once, and 0.0 ends handling.
+        next capture, a shorter one at once, and 0.0 ends handling.  Energy
+        reserves continue, cut to the new ``sailfish_energy_capacity``.
 
         Parameters
         ----------
@@ -1883,6 +1902,9 @@ class Simulation:
             agent._handling_timer = min(
                 agent._handling_timer, new_config.sailfish_capture_handling_time
             )
+            # The energy account survives as well.  Only a lower capacity touches
+            # it: the excess is booked as overflow, so no energy appears or vanishes.
+            agent.energy.limit(new_config.sailfish_energy_capacity)
             agent._pending_group_strike_kind = ""
             # Reset proto-collaboration state; per-fish random orbit vars are
             # intentionally preserved across config changes.

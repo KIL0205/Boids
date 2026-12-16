@@ -4073,6 +4073,677 @@ class TestSailfishHandlingSpeed(unittest.TestCase):
                 self.assertTrue(all(row.sum() == entry[3] for row, entry in zip(food, log)))
 
 
+class TestSailfishEnergy(unittest.TestCase):
+    """Check the energy reserve: settings, account, hunger state, and speed limit.
+
+    Exact cases use a step of 1/32 s and a speed cost of 0 or 3 at 250 or 500 px/s,
+    so every expected number is exact in binary floating point.
+    """
+
+    DT = 1 / 32
+    MARKS = (40.0, 100.0, 140.0)               # hungry below, sated above, capacity
+    TOLERANCE = 1e-6                           # units; see test_long_run_balances
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _account(self, initial=None, sated=False, marks=MARKS):
+        """Return a new EnergyAccount with the default marks."""
+        from sim.energy import EnergyAccount
+        return EnergyAccount(*marks, initial=initial, sated=sated)
+
+    def _fish(self, *args, reserve=70.0, sated=False, **overrides):
+        """Build one fish in an empty sea with tracking on and cruise 250 px/s.
+
+        Args:
+            *args: State, speed, and handling time left; see
+                TestSailfishHandlingSpeed._fish().
+            reserve: Starting reserve.
+            sated: Starting hunger state between the marks.
+            **overrides: SimConfig fields.
+
+        Returns:
+            (simulation, sailfish).
+        """
+        sim, fish = TestSailfishHandlingSpeed()._fish(*args, **{**dict(
+            sailfish_energy_enabled=True, sailfish_handling_speed_mult=1.0), **overrides})
+        cfg = sim.config
+        fish.energy = self._account(reserve, sated, (
+            cfg.sailfish_energy_hungry_below, cfg.sailfish_energy_sated_above,
+            cfg.sailfish_energy_capacity))
+        return sim, fish
+
+    def _still(self, reserve=70.0, sated=False, **overrides):
+        """Build still fish beside sardines with tracking on and time-only costs.
+
+        Args:
+            reserve: Starting reserve of every fish.
+            sated: Starting hunger state between the marks.
+            **overrides: Arguments of TestSailfishCaptureHandling._sim().
+
+        Returns:
+            The Simulation.
+        """
+        sim = TestSailfishCaptureHandling()._sim(**{**dict(
+            sailfish_energy_enabled=True, sailfish_energy_speed_cost=0.0), **overrides})
+        for fish in sim.sailfish:
+            fish.energy = self._account(reserve, sated)
+        return sim
+
+    def _step(self, sim, steps=1):
+        """Advance still fish by *steps* steps of DT; see TestSailfishCaptureHandling."""
+        TestSailfishCaptureHandling()._step(sim, steps, self.DT)
+
+    def _totals(self, account):
+        """Return every field of an account as a dict."""
+        return {name: getattr(account, name) for name in account.__slots__}
+
+    def _reference(self, initial, sated, costs, meals, marks=MARKS):
+        """Work out an account a second way, in exact arithmetic.
+
+        Between two meals the reserve can only fall, so this version charges each
+        stretch between meals as one sum.  EnergyAccount charges step by step.
+
+        Args:
+            initial, sated: Starting values.
+            costs: Cost of every step.
+            meals: {step index: meal energy}; a meal follows the cost of its step.
+            marks: Hungry, sated, capacity.
+
+        Returns:
+            (reserve, requested, unmet, overflow, acquired, number of switches).
+        """
+        from fractions import Fraction as F
+        low, high, full = map(F, marks)
+        reserve, unmet, overflow, acquired = F(initial), F(0), F(0), F(0)
+        costs = [F(c) for c in costs]
+        edges = [0, *(k + 1 for k in sorted(meals)), len(costs)]
+        state, switches = sated or reserve >= high, 0
+        state = state and reserve > low
+        for start, stop in zip(edges[:-1], edges[1:]):
+            spent = sum(costs[start:stop], F(0))
+            left = max(reserve - spent, F(0))
+            unmet += max(spent - reserve, F(0))
+            meal = F(meals[stop - 1]) if stop - 1 in meals and stop > start else F(0)
+            before_meal = left + (costs[stop - 1] if stop > start else 0)
+            # The meal's own step is judged after the meal, the steps before it alone.
+            if state and before_meal <= low and stop - start > 1 and meal:
+                state, switches = False, switches + 1
+            reserve = min(left + meal, full)
+            overflow += max(left + meal - full, F(0))
+            acquired += meal
+            new = True if reserve >= high else False if reserve <= low else state
+            switches += new != state
+            state = new
+        return (*map(float, (reserve, sum(costs, F(0)), unmet, overflow, acquired)), switches)
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_defaults_are_off(self):
+        """The mechanism and its speed limit are off.  No arguments; returns None."""
+        cfg = SimConfig()
+        self.assertIs(cfg.sailfish_energy_enabled, False)
+        self.assertEqual(
+            (cfg.sailfish_sated_speed_mult, cfg.sailfish_energy_per_capture,
+             cfg.sailfish_energy_speed_cost, cfg.sailfish_energy_hungry_below,
+             cfg.sailfish_energy_sated_above, cfg.sailfish_energy_capacity),
+            (1.0, 20.0, 3.0, 40.0, 100.0, 140.0))
+
+    def test_invalid_settings_are_rejected(self):
+        """Wrong types, non-finite numbers, wrong ranges, and marks that do not fit
+        together raise.  No arguments; returns None."""
+        import dataclasses
+        from config.config import ENERGY_RANGES
+        for name in ENERGY_RANGES:
+            for bad in (math.nan, math.inf, -math.inf, -1.0, 2e6, 10 ** 400):
+                with self.subTest(field=name, value=str(bad)[:9]), self.assertRaises(ValueError):
+                    SimConfig(**{name: bad})
+            for bad in (None, "20", True):
+                with self.subTest(field=name, value=bad), self.assertRaises(TypeError):
+                    SimConfig(**{name: bad})
+        for name, bad in (("sailfish_sated_speed_mult", 0.0), ("sailfish_sated_speed_mult", 1.01),
+                          ("sailfish_energy_per_capture", 0.0), ("sailfish_energy_capacity", 0.0),
+                          ("sailfish_energy_capacity", 99.0), ("sailfish_energy_sated_above", 40.0),
+                          ("sailfish_energy_hungry_below", 100.0),
+                          ("sailfish_energy_sated_above", 141.0)):
+            with self.subTest(field=name, value=bad):
+                with self.assertRaises(ValueError):
+                    SimConfig(**{name: bad})
+                with self.assertRaises(ValueError):
+                    dataclasses.replace(CONFIG, **{name: bad})
+        for bad in (1, 0, None, "yes"):
+            with self.subTest(enabled=bad), self.assertRaises(TypeError):
+                SimConfig(sailfish_energy_enabled=bad)
+        SimConfig(sailfish_energy_enabled=True, sailfish_sated_speed_mult=0.32,
+                  sailfish_energy_speed_cost=0, sailfish_energy_hungry_below=0,
+                  sailfish_energy_sated_above=140, sailfish_energy_per_capture=np.float64(15.0))
+
+    def test_saved_settings(self):
+        """Valid values load and save.  A bad value falls back on its own; marks that
+        contradict each other fall back together.
+
+        Uses a temporary file, never the real boids_overrides.json.  No
+        arguments; returns None.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+
+        low, high, full = (f"sailfish_energy_{n}" for n in ("hungry_below", "sated_above", "capacity"))
+        meal = "sailfish_energy_per_capture"
+        cases = (
+            ({}, {}), ({low: 20, high: 60.5, full: 80}, {low: 20.0, high: 60.5, full: 80.0}),
+            ({meal: 15, "sailfish_energy_enabled": True}, {meal: 15.0, "sailfish_energy_enabled": True}),
+            ({meal: 0, low: 30}, {low: 30.0}), ({meal: math.nan}, {}), ({full: math.inf}, {}),
+            ({full: 10 ** 400}, {}), ({low: 1e308, high: 1.1e308, full: 1.2e308}, {}),
+            ({"sailfish_energy_enabled": 1}, {}), ({"sailfish_sated_speed_mult": 1.5}, {}),
+            ({low: 120, meal: 15}, {meal: 15.0}),             # above the default upper mark
+            ({low: 10, high: 50, full: 45}, {}),              # capacity below the upper mark
+            ({low: 60, high: 60, full: 200}, {}),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, expected in cases:
+                    with self.subTest(saved=saved):
+                        path.write_text(json.dumps(saved))
+                        self.assertEqual(SimConfig(**config_io.load_overrides()),
+                                         SimConfig(**expected))
+                mine = SimConfig(sailfish_energy_enabled=True, sailfish_sated_speed_mult=0.32,
+                                 sailfish_energy_capacity=200.0)
+                config_io.save_config(mine)
+                loaded = SimConfig(**config_io.load_overrides())
+        for name in (low, high, full, "sailfish_energy_enabled", "sailfish_sated_speed_mult"):
+            self.assertEqual(getattr(loaded, name), getattr(mine, name))
+
+    def test_menu_rows(self):
+        """Both rows exist, explain themselves, and offer only valid values.
+
+        No arguments; returns None.
+        """
+        import config.config_menu as menu
+        rows = {r.field: r for r in menu._ROWS if hasattr(r, "field")}
+        switch, speed = rows["sailfish_energy_enabled"], rows["sailfish_sated_speed_mult"]
+        self.assertIn("changes nothing until", menu._help_text(switch))
+        self.assertIn("Also limits bursts. Never below", menu._help_text(speed))
+        self.assertIn("sated fish can starve", menu._help_text(rows["sailfish_starvation_time"]))
+        self.assertGreater(speed.min_val, 0.0)
+        self.assertEqual(speed.max_val, 1.0)
+        for value in (speed.min_val, 0.32, 1.0):
+            steps = (speed.max_val - value) / speed.step
+            self.assertAlmostEqual(steps, round(steps), places=9)
+            cfg = SimConfig(sailfish_sated_speed_mult=value)
+            self.assertTrue(menu._row_text(speed, cfg, False).endswith(f"{value:.2f}"))
+
+    # ── Account ───────────────────────────────────────────────────────
+
+    def test_initial_state(self):
+        """A fish starts halfway between the marks, hungry.  A given start at or
+        beyond a mark decides the state; between the marks the caller decides.
+
+        No arguments; returns None.
+        """
+        sim, _ = TestSailfishHandlingSpeed()._fish()
+        self.assertEqual(self._totals(sim.sailfish[0].energy), dict(
+            initial=70.0, reserve=70.0, acquired=0.0, requested=0.0, supported=0.0,
+            unmet=0.0, overflow=0.0, captures=0, sated=False))
+        for start, given, expected in ((0.0, True, False), (40.0, True, False), (40.5, True, True),
+                                       (40.5, False, False), (99.5, False, False),
+                                       (100.0, False, True), (140.0, False, True)):
+            with self.subTest(start=start, given=given):
+                account = self._account(start, given)
+                self.assertEqual((account.reserve, account.sated), (start, expected))
+        for bad in (-0.1, 140.1, math.nan, math.inf):
+            with self.subTest(start=bad), self.assertRaises(ValueError):
+                self._account(bad)
+
+    def test_spending(self):
+        """One second costs 1 at rest, 4 at 250 px/s, and 25 at 500 px/s.
+
+        No arguments; returns None.
+        """
+        for speed, rate in ((0.0, 1.0), (125.0, 1.375), (250.0, 4.0), (500.0, 25.0)):
+            with self.subTest(speed=speed):
+                account = self._account()
+                for _ in range(32):
+                    account.spend(speed, self.DT, 3.0)
+                self.assertEqual((account.requested, account.supported, account.unmet),
+                                 (rate, rate, 0.0))
+                self.assertEqual(account.reserve, 70.0 - rate)
+                self.assertEqual(account.imbalance(), 0.0)
+        account = self._account()
+        account.spend(500.0, self.DT, 0.0)                # time only
+        self.assertEqual(account.requested, self.DT)
+
+    def test_shortfall(self):
+        """An empty reserve stays at 0, and what it cannot pay is counted.
+
+        No arguments; returns None.
+        """
+        account = self._account(0.75)
+        account.spend(0.0, 0.5, 3.0)
+        self.assertEqual((account.reserve, account.unmet), (0.25, 0.0))
+        account.spend(0.0, 0.5, 3.0)                      # only half of it can be paid
+        self.assertEqual((account.reserve, account.supported, account.unmet), (0.0, 0.75, 0.25))
+        account.spend(0.0, 0.5, 3.0)
+        self.assertEqual((account.requested, account.supported, account.unmet), (1.5, 0.75, 0.75))
+        account.gain(20.0, 140.0)                         # a meal does not pay old debts
+        self.assertEqual((account.reserve, account.unmet), (20.0, 0.75))
+        self.assertEqual(account.imbalance(), 0.0)
+
+    def test_capacity_and_overflow(self):
+        """A meal that exactly fits is kept; anything above capacity is counted.
+
+        No arguments; returns None.
+        """
+        account = self._account(120.0)
+        account.gain(20.0, 140.0)
+        self.assertEqual((account.reserve, account.overflow), (140.0, 0.0))
+        account.spend(0.0, 0.5, 0.0)
+        account.gain(20.0, 140.0)
+        self.assertEqual((account.reserve, account.overflow, account.acquired, account.captures),
+                         (140.0, 19.5, 40.0, 2))
+        self.assertEqual(account.imbalance(), 0.0)
+
+    def test_marks_and_hysteresis(self):
+        """The state changes exactly at a mark and nowhere between the marks.
+
+        No arguments; returns None.
+        """
+        account = self._account(99.5)
+        path = []
+        for amount in (0.5, -59.5, -0.5, 59.5, 0.5, -60.0):
+            if amount > 0:
+                account.gain(amount, 140.0)
+            else:
+                account.spend(0.0, -amount, 0.0)
+            account.update_sated(40.0, 100.0)
+            path.append((account.reserve, account.sated))
+        self.assertEqual(path, [(100.0, True), (40.5, True), (40.0, False),
+                                (99.5, False), (100.0, True), (40.0, False)])
+
+    def test_reference_agrees(self):
+        """A second version in exact arithmetic gives the same account for random
+        feeding, including starving and overfull stretches.
+
+        No arguments; returns None.
+        """
+        rng = np.random.default_rng(3)
+        for case, (meal, chance) in enumerate(((20.0, 0.004), (20.0, 0.02), (7.5, 0.004),
+                                               (45.0, 0.01), (20.0, 0.0))):
+            with self.subTest(meal=meal, chance=chance):
+                dts = rng.uniform(0.005, 0.05, 6000)
+                speeds = rng.uniform(80.0, 512.5, 6000)
+                fed = {int(k): meal for k in np.flatnonzero(rng.random(6000) < chance)}
+                start = (0.0, 70.0, 140.0, 100.0, 40.0)[case]
+                account, switches = self._account(start), 0
+                first = account.sated
+                for k, (dt, speed) in enumerate(zip(dts, speeds)):
+                    before = account.sated
+                    account.spend(float(speed), float(dt), 3.0)
+                    if k in fed:
+                        account.gain(meal, 140.0)
+                    account.update_sated(40.0, 100.0)
+                    switches += account.sated != before
+                costs = [float(t * (1 + 3 * (v / 250) ** 3)) for t, v in zip(dts, speeds)]
+                expected = self._reference(start, first, costs, fed)
+                found = (account.reserve, account.requested, account.unmet,
+                         account.overflow, account.acquired, switches)
+                np.testing.assert_allclose(found, expected, rtol=0, atol=1e-8)
+                self.assertLess(account.imbalance(), 1e-9)
+
+    # ── In the simulation ─────────────────────────────────────────────
+
+    def test_cost_uses_the_measured_speed(self):
+        """A cruising fish pays 4 units a second.  The reference speed does not
+        follow the cruise setting, and cost does not depend on the step length.
+
+        No arguments; returns None.
+        """
+        for cruise, rate in ((250.0, 4.0), (125.0, 1.375), (500.0, 25.0)):
+            for steps, dt in ((64, 1 / 32), (32, 1 / 32), (120, 1 / 60), (60, 1 / 30)):
+                with self.subTest(cruise=cruise, dt=dt):
+                    sim, fish = self._fish("patrol", cruise, 0.0, sailfish_max_speed=cruise)
+                    for _ in range(steps):
+                        sim.update(dt)
+                        self.assertAlmostEqual(fish.speed, cruise)
+                    self.assertAlmostEqual(fish.energy.requested, steps * dt * rate, places=9)
+        sim, fish = self._fish("patrol", 250.0, 0.0)
+        for dt in (0.01, 0.05, 0.02, 0.2):                # steps are cut to 0.05 s
+            sim.update(dt)
+        self.assertAlmostEqual(fish.energy.requested, 0.13 * 4.0)
+
+    def test_a_credited_capture_feeds_the_fish_at_once(self):
+        """Each capture adds one meal in its own step; handling blocks meals, not
+        spending.  No arguments; returns None."""
+        sim = self._still(sailfish_capture_handling_time=4 * self.DT)
+        fish, seen = sim.sailfish[0], []
+        for _ in range(9):
+            self._step(sim)
+            seen.append((fish.food_counter, fish.energy.captures, fish.energy.reserve))
+        spent = [k * self.DT for k in range(1, 10)]
+        meals = [1, 1, 1, 1, 2, 2, 2, 2, 3]
+        self.assertEqual(seen, [(m, m, 70.0 + 20.0 * m - s) for m, s in zip(meals, spent)])
+        self.assertEqual(fish.energy.requested, spent[-1])
+        self.assertEqual(fish.energy.imbalance(), 0.0)
+
+    def test_configured_values_are_used(self):
+        """Marks, meal, and capacity come from the settings, and a window resize
+        leaves the account alone.  No arguments; returns None."""
+        sim = TestSailfishCaptureHandling()._sim(
+            sailfish_energy_enabled=True, sailfish_energy_speed_cost=0.0,
+            sailfish_energy_hungry_below=10.0, sailfish_energy_sated_above=50.0,
+            sailfish_energy_capacity=60.0, sailfish_energy_per_capture=15.0)
+        account, seen = sim.sailfish[0].energy, []
+        self.assertEqual((account.initial, account.sated), (30.0, False))
+        for _ in range(4):
+            self._step(sim)
+            seen.append((account.reserve, account.sated))
+        spent = [k * self.DT for k in range(1, 5)]
+        self.assertEqual(seen, [(45.0 - spent[0], False), (60.0 - spent[1], True),
+                                (60.0, True), (60.0, True)])
+        self.assertEqual(account.overflow, 30.0 - spent[3])
+        before = self._totals(account)
+        sim.resize(900, 600)
+        self.assertIs(sim.sailfish[0].energy, account)
+        self.assertEqual(self._totals(account), before)
+
+    def test_one_sardine_feeds_one_reserve(self):
+        """Of two fish that reach a sardine together only the first gains energy,
+        also under the original rule that credits food to both.
+
+        No arguments; returns None.
+        """
+        places = dict(sailfish=((100.0, 100.0), (120.0, 100.0)), sardines=((110.0, 100.0),))
+        for unique, food in ((True, [1, 0]), (False, [1, 1])):
+            with self.subTest(unique=unique):
+                sim = self._still(**places, sailfish_unique_capture_ownership=unique)
+                self._step(sim)
+                self.assertEqual([f.food_counter for f in sim.sailfish], food)
+                self.assertEqual([f.energy.captures for f in sim.sailfish], [1, 0])
+                self.assertEqual([f.energy.acquired for f in sim.sailfish], [20.0, 0.0])
+        # A sardine that starves in the same step feeds no reserve either, although
+        # the original rule credits food for it.  With no sardine left alive the eating
+        # pass would be skipped, hence the second one, out of reach.
+        sim = self._still(sardines=((110.0, 100.0), (500.0, 400.0)), sardine_starvation_time=5.0)
+        sim.sardines[0].hunger_timer = 5.0
+        self._step(sim)
+        self.assertEqual((sim.stats_sardine_starvations, sim.sailfish[0].food_counter), (1, 1))
+        self.assertEqual(sim.sailfish[0].energy.acquired, 0.0)
+
+    def test_no_capture_no_energy(self):
+        """Recovering, patrolling, and handling fish beside sardines gain nothing.
+
+        No arguments; returns None.
+        """
+        for state, handling in (("recover", 0.0), ("patrol", 0.0), ("track_school", 3.0)):
+            with self.subTest(state=state):
+                sim = self._still(sailfish_capture_handling_time=3.0)
+                fish = sim.sailfish[0]
+                fish.state, fish._handling_timer, fish._recovery_timer = state, handling, 3.0
+                if state == "patrol":                     # it must not see the sardines
+                    fish._sardine_grid = type(sim._grid)(80.0, 1400.0, 700.0)
+                self._step(sim, 8)
+                self.assertEqual((fish.energy.acquired, fish.energy.captures), (0.0, 0))
+                self.assertEqual(fish.energy.reserve, 70.0 - 8 * self.DT)
+
+    def test_sated_fish_still_eats(self):
+        """A sated fish captures what it touches; the excess is counted.
+
+        No arguments; returns None.
+        """
+        sim = self._still(130.0, sailfish_sated_speed_mult=0.32)
+        fish = sim.sailfish[0]
+        self.assertTrue(fish.energy.sated)
+        self._step(sim, 3)
+        self.assertEqual((fish.food_counter, fish.energy.captures), (3, 3))
+        self.assertEqual((fish.energy.reserve, fish.energy.acquired), (140.0, 60.0))
+        self.assertEqual(fish.energy.overflow, 50.0 - 3 * self.DT)
+
+    def test_state_is_judged_once_after_spending_and_eating(self):
+        """A step that crosses the lower mark and then brings a meal leaves the fish
+        sated; without the meal it becomes hungry.  No arguments; returns None."""
+        for sardines, expected in ((((110.0, 100.0),), True), ((), False)):
+            with self.subTest(meal=bool(sardines)):
+                sim = self._still(40.0 + self.DT, True, sardines=sardines)
+                self._step(sim)
+                self.assertIs(sim.sailfish[0].energy.sated, expected)
+        sim = self._still(80.0 + self.DT)                 # a meal to exactly the upper mark
+        self._step(sim)
+        self.assertEqual(sim.sailfish[0].energy.reserve, 100.0)
+        self.assertIs(sim.sailfish[0].energy.sated, True)
+
+    def test_account_balances_with_births_and_deaths(self):
+        """Every account balances after every step while fish are born and starve.
+        A new fish opens its own account.  No arguments; returns None."""
+        import random
+        random.seed(2)
+        np.random.seed(2)
+        sim = Simulation(SimConfig(
+            num_sardines=600, num_sailfish=12, num_algae=0, algae_respawn_rate=0.0,
+            window_width=700, window_height=500, sardine_starvation_time=0.0,
+            sailfish_energy_enabled=True, sailfish_sated_speed_mult=0.32,
+            sailfish_starvation_time=3.0, sailfish_eat_threshold=3,
+            sailfish_baitball_enabled=False, sailfish_unique_capture_ownership=True))
+        fed = {}
+        for _ in range(600):
+            sim.update(1 / 60)
+            for fish in sim.sailfish:
+                account = fish.energy
+                self.assertLess(account.imbalance(), 1e-9)
+                self.assertTrue(0.0 <= account.reserve <= 140.0)
+                self.assertEqual(account.acquired, 20.0 * account.captures)
+                self.assertAlmostEqual(account.requested - account.supported, account.unmet)
+                fed[id(fish)] = fish, account.captures
+        self.assertGreater(sim.stats_sailfish_births, 0)
+        self.assertGreater(sim.stats_sailfish_starvations, 0)
+        self.assertEqual(sum(n for _, n in fed.values()), sim.stats_sardines_eaten)
+
+    def test_long_run_balances(self):
+        """After 30 minutes at 60 steps per second the account is still within a
+        millionth of a unit.  No arguments; returns None."""
+        rng = np.random.default_rng(4)
+        account = self._account()
+        speeds = rng.uniform(80, 500, 108000)
+        plenty = np.arange(108000) // 3600 % 2 == 0       # every other minute has food
+        meals = plenty & (rng.random(108000) < 0.02)
+        for speed, meal in zip(speeds.tolist(), meals.tolist()):
+            account.spend(speed, 1 / 60, 3.0)
+            if meal:
+                account.gain(20.0, 140.0)
+            account.update_sated(40.0, 100.0)
+        self.assertGreater(account.unmet, 0.0)
+        self.assertGreater(account.overflow, 0.0)
+        self.assertLess(account.imbalance(), self.TOLERANCE)
+
+    # ── Speed limit ───────────────────────────────────────────────────
+
+    def test_limits_in_every_state(self):
+        """The lowest limit that applies counts, in every state; force stays as the
+        state sets it.  No arguments; returns None."""
+        own = {"burst_attack": 500.0, "baitball_strike": 250.0 * 1.55}
+        for state in TestSailfishHandlingSpeed.STATES:
+            for handling, sated, hand, rest, cap in (
+                    (0.0, False, 0.5, 0.4, None), (1.0, False, 0.5, 0.4, 125.0),
+                    (0.0, True, 0.5, 0.4, 100.0), (1.0, True, 0.5, 0.4, 100.0),
+                    (1.0, True, 0.5, 0.7, 125.0), (0.0, True, 0.5, 0.7, 175.0),
+                    (0.0, True, 0.5, 1.0, None), (0.0, True, 0.5, 0.1, 80.0)):
+                with self.subTest(state=state, handling=handling, sated=sated, rest=rest):
+                    _, fish = self._fish(state, 600.0, handling, sated=sated,
+                                         sailfish_handling_speed_mult=hand,
+                                         sailfish_sated_speed_mult=rest)
+                    fish.update(self.DT)
+                    expected = own.get(state, 250.0) if cap is None else cap
+                    self.assertAlmostEqual(fish.max_speed, expected)
+                    self.assertAlmostEqual(fish.speed, expected)
+                    self.assertEqual(fish.max_force, fish._config.sailfish_max_force
+                                     * (1.5 if state == "burst_attack" else 1))
+
+    def test_limit_needs_the_switch(self):
+        """Without sailfish_energy_enabled a sated fish is not limited, and its
+        account does not move.  No arguments; returns None."""
+        sim, fish = self._fish("patrol", 250.0, 0.0, reserve=120.0,
+                               sailfish_energy_enabled=False, sailfish_sated_speed_mult=0.32)
+        before = self._totals(fish.energy)
+        for _ in range(5):
+            sim.update(self.DT)
+            self.assertAlmostEqual(fish.speed, 250.0)
+        self.assertEqual(self._totals(fish.energy), before)
+
+    def test_limit_starts_and_ends_one_step_after_the_mark(self):
+        """The step that reaches a mark still runs under the old limit.
+
+        No arguments; returns None.
+        """
+        sim, fish = self._fish("patrol", 250.0, 0.0, reserve=40.5, sated=True,
+                               sailfish_sated_speed_mult=0.32, sailfish_energy_speed_cost=0.0)
+        rows = []
+        for _ in range(18):
+            fish.velocity[:] = 600.0, 0.0
+            sim.update(self.DT)
+            rows.append((fish.energy.reserve, fish.energy.sated, round(fish.speed, 6)))
+        self.assertEqual(rows[14:], [(40.03125, True, 80.0), (40.0, False, 80.0),
+                                     (39.96875, False, 250.0), (39.9375, False, 250.0)])
+        fish.energy.gain(61.0, 140.0)                     # above the upper mark
+        for expected in (250.0, 80.0):
+            fish.velocity[:] = 600.0, 0.0
+            sim.update(self.DT)
+            self.assertAlmostEqual(fish.speed, expected)
+        self.assertTrue(fish.energy.sated)
+
+    def test_bursts_recovery_and_captures_keep_their_rules(self):
+        """Being sated changes no timer: bursts start, last, and recover as before,
+        and still fish capture at the same steps.  No arguments; returns None."""
+        from sim.sardine import Sardine
+        outcomes = []
+        for sated in (False, True):
+            sim, fish = self._fish("target_lock", 80.0, 0.0, reserve=99.0, sated=sated,
+                                   sailfish_sated_speed_mult=0.32, sailfish_burst_duration=0.25,
+                                   radius_flee=0.0, sailfish_baitball_enabled=False)
+            prey = Sardine(380.0, 300.0, 0.0, 0.0, sim.config, sim._grid, sim._sailfish_grid)
+            sim.sardines.append(prey)
+            fish._target_sardine, fish._target_lock_timer = prey, 4.0
+            states, top = [], 0.0
+            for _ in range(20):
+                sim.update(self.DT)
+                top = max(top, fish.speed)
+                states.append((fish.state, fish._burst_timer, fish._recovery_timer,
+                               fish._burst_cooldown_timer, fish._target_lock_timer))
+            self.assertEqual({s[0] for s in states}, {"burst_attack", "recover"})
+            (self.assertLessEqual if sated else self.assertGreater)(top, 80.0 + 1e-9)
+            outcomes.append(states)
+        self.assertEqual(outcomes[0], outcomes[1])
+        logs = []
+        for reserve in (41.0, 130.0):
+            sim = self._still(reserve, sailfish_capture_handling_time=0.1,
+                              sailfish_sated_speed_mult=0.32)
+            log = []
+            for _ in range(16):
+                self._step(sim)
+                fish = sim.sailfish[0]
+                log.append((fish.food_counter, fish._handling_timer, fish.hunger_timer,
+                            fish.state, sim.stats_eat_blocked_by_handling))
+            logs.append(log)
+        self.assertEqual(logs[0], logs[1])
+
+    def test_limit_belongs_to_one_fish(self):
+        """A sated partner does not slow or feed a hungry fish.  No arguments;
+        returns None."""
+        from sim.sailfish import Sailfish
+        sim, fish = self._fish("patrol", 250.0, 0.0, reserve=120.0,
+                               sailfish_sated_speed_mult=0.32)
+        partner = Sailfish(600.0, 300.0, 250.0, 0.0, sim.config, sim._grid, sim._sailfish_grid)
+        sim.sailfish.append(partner)
+        sim.update(self.DT)
+        self.assertAlmostEqual(fish.speed, 80.0)
+        self.assertAlmostEqual(partner.speed, 250.0)
+        self.assertEqual(partner.energy.reserve, 70.0 - 4.0 * self.DT)
+
+    # ── Live changes and new fish ─────────────────────────────────────
+
+    def test_live_changes_create_no_energy(self):
+        """Settings changed while running keep each account balanced.  Switching off
+        freezes it, switching on resumes it, and a lower capacity is booked.
+
+        No arguments; returns None.
+        """
+        import dataclasses
+        sim, fish = self._fish("patrol", 250.0, 0.0, reserve=130.0)
+        account = fish.energy
+
+        def change(**fields):
+            """Apply *fields* and return the reserve before and after."""
+            before = account.reserve
+            sim.apply_config(dataclasses.replace(sim.config, **fields))
+            self.assertLess(account.imbalance(), 1e-9)
+            return before, account.reserve
+
+        sim.update(self.DT)
+        before, after = change(sailfish_energy_enabled=False)
+        self.assertEqual(before, after)
+        for _ in range(10):
+            sim.update(self.DT)
+        self.assertEqual(account.reserve, after)
+        before, after = change(sailfish_energy_enabled=True)
+        self.assertEqual(before, after)
+        sim.update(self.DT)
+        self.assertEqual(account.reserve, after - 4.0 * self.DT)
+        before, after = change(sailfish_energy_capacity=110.0)
+        self.assertEqual((after, account.overflow), (110.0, before - 110.0))
+        for fields in (dict(sailfish_energy_capacity=200.0), dict(sailfish_energy_per_capture=50.0),
+                       dict(sailfish_max_speed=200.0), dict(sailfish_energy_speed_cost=0.0),
+                       dict(sailfish_energy_hungry_below=0.0), dict(sailfish_sated_speed_mult=0.32),
+                       dict(sailfish_capture_handling_time=1.0)):
+            with self.subTest(fields=fields):
+                before, after = change(**fields)
+                self.assertEqual(before, after)
+        # New marks: the fish is judged again at the end of the next step.
+        self.assertTrue(account.sated)
+        change(sailfish_energy_hungry_below=120.0, sailfish_energy_sated_above=150.0)
+        self.assertTrue(account.sated)
+        sim.update(self.DT)
+        self.assertFalse(account.sated)
+
+    def test_new_fish_open_their_own_account(self):
+        """Fish added in the menu or born start at the normal reserve; a parent's
+        account is not changed by a birth.  No arguments; returns None."""
+        sim = self._still(130.0, sailfish_reproduction_enabled=True, sailfish_eat_threshold=1)
+        self._step(sim)
+        parent, child = sim.sailfish
+        self.assertEqual(parent.energy.reserve, 140.0)
+        self.assertEqual((child.energy.reserve, child.energy.sated, child.energy.requested),
+                         (70.0, False, 0.0))
+        sim.add_sailfish(1)
+        self.assertEqual(sim.sailfish[-1].energy.initial, 70.0)
+        self.assertEqual(len({id(f.energy) for f in sim.sailfish}), 3)
+
+    # ── Whole schools ─────────────────────────────────────────────────
+
+    def test_tracking_alone_changes_nothing(self):
+        """On the CPU and GPU paths, schools move and feed identically with the
+        mechanism off and with tracking on, although fish change state.
+
+        The GPU case is skipped when no backend is available.  No arguments;
+        returns None.
+        """
+        from sim.sardine_gpu import try_create_backend
+        school = TestSailfishCaptureHandling()._school_run
+        for path in ("cpu", "gpu"):
+            with self.subTest(path=path):
+                backend = try_create_backend() if path == "gpu" else None
+                if path == "gpu" and backend is None:
+                    self.skipTest("GPU backend unavailable")
+                same = dict(sailfish_capture_handling_time=0.5, sailfish_handling_speed_mult=0.5)
+                # The upper mark lies within reach, so fish do become sated.
+                track = dict(sailfish_energy_enabled=True, sailfish_energy_sated_above=80.0,
+                             sailfish_energy_hungry_below=75.0)
+                off = school(120, backend, **same)
+                self.assertEqual(off, school(120, backend, **same, **track))
+                self.assertNotEqual(off, school(120, backend, **same, **track,
+                                                sailfish_sated_speed_mult=0.32))
+
+
 # ── Stage 8.8: sailfish reproduction ─────────────────────────────────────────
 
 def _make_sailfish_reproduction_sim(

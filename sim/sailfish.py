@@ -71,6 +71,7 @@ import numpy as np
 from transitions import Machine
 
 from sim.boid import Boid
+from sim.energy import EnergyAccount
 from config.config import SimConfig
 
 if TYPE_CHECKING:
@@ -311,6 +312,14 @@ class Sailfish(Boid):
         self.food_counter: float = 0.0
         self.hunger_timer: float = 0.0
         self.age:          float = 0.0
+        # Energy reserve, kept by Simulation while sailfish_energy_enabled.  It is
+        # separate from food_counter (births) and hunger_timer (starvation).
+        # A new fish starts halfway between the marks, hungry.
+        self.energy = EnergyAccount(
+            config.sailfish_energy_hungry_below,
+            config.sailfish_energy_sated_above,
+            config.sailfish_energy_capacity,
+        )
 
         # ── Lateralization (stable per-fish attack side preference) ───
         # attack_side: +1 = prefer right flank of baitball, -1 = left.
@@ -387,9 +396,8 @@ class Sailfish(Boid):
     def update(self, dt: float) -> None:
         """Apply speed and force caps, then delegate to Boid integration.
 
-        The state sets the caps.  While this fish handles a capture,
-        ``sailfish_handling_speed_mult`` below 1.0 lowers the speed cap further,
-        in every state.
+        The state sets the caps.  Handling a capture and being sated can each
+        lower the speed cap further, in every state; the lowest cap counts.
         """
         self._dt = dt
         cfg = self._config
@@ -405,17 +413,24 @@ class Sailfish(Boid):
             # Restore base values so live config changes propagate.
             self.max_speed = cfg.sailfish_max_speed
             self.max_force = cfg.sailfish_max_force
-        # Economical swimming while handling a capture.  The cap is relative to
-        # cruise speed, so a burst or strike multiplier does not raise it.  It
-        # never goes below min_speed, and only ever lowers the state's own cap.
-        # The timer is read, not changed; states and force limits stay as set above.
+        # Economical swimming.  Each condition is only read, not changed; states,
+        # timers, and force limits stay as set above.
         if self._handling_timer > 0.0 and cfg.sailfish_handling_speed_mult < 1.0:
-            handling_cap = max(
-                cfg.sailfish_min_speed,
-                cfg.sailfish_max_speed * cfg.sailfish_handling_speed_mult,
-            )
-            self.max_speed = min(self.max_speed, handling_cap)
+            self._limit_speed(cfg.sailfish_handling_speed_mult)
+        if (cfg.sailfish_energy_enabled and self.energy.sated
+                and cfg.sailfish_sated_speed_mult < 1.0):
+            self._limit_speed(cfg.sailfish_sated_speed_mult)
         super().update(dt)
+
+    def _limit_speed(self, share: float) -> None:
+        """Lower this step's speed cap to *share* of cruise speed.
+
+        The limit is relative to cruise speed, so a burst or strike multiplier does
+        not raise it.  It never goes below min_speed, and never raises the cap.
+        """
+        cfg = self._config
+        limit = max(cfg.sailfish_min_speed, cfg.sailfish_max_speed * share)
+        self.max_speed = min(self.max_speed, limit)
 
     # ------------------------------------------------------------------ #
     # Force computation                                                    #

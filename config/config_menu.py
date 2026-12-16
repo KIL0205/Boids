@@ -101,6 +101,7 @@ class _ToggleItem:
 
     label: str   # display label (max 16 chars)
     field: str   # SimConfig attribute name (must be bool)
+    help_text: str = ""  # shown below the panel while the row is selected
 
 
 @dataclasses.dataclass(frozen=True)
@@ -313,8 +314,20 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
               help_text="Speed limit during capture handling, as a share of "
                         "Sailfish speed. Also limits bursts. "
                         "Never below the minimum speed. 1 = off."),
+    _ToggleItem("Energy reserve", "sailfish_energy_enabled",
+                help_text="Each sailfish keeps an energy reserve: swimming drains "
+                          "it, captures fill it. It changes nothing until "
+                          "Sated speed is below 1."),
+    _MenuItem("Sated speed",     "sailfish_sated_speed_mult", 0.01, 0.1, 0.1, 1.0,
+              decimals=2,
+              help_text="Speed limit of a sated fish, as a share of Sailfish "
+                        "speed. Also limits bursts. Never below the minimum "
+                        "speed. Needs Energy reserve. 1 = off."),
     _MenuItem("Sailfish repro",  "sailfish_eat_threshold",   1.0,   5.0,   0.0,   75.0),
-    _MenuItem("Sailfish starve", "sailfish_starvation_time", 1.0,  30.0,   0.0,  600.0),
+    _MenuItem("Sailfish starve", "sailfish_starvation_time", 1.0,  30.0,   0.0,  600.0,
+              help_text="Seconds without a capture until a sailfish starves. "
+                        "The energy reserve plays no part: a sated fish can "
+                        "starve too. 0 = off."),
     _MenuItem("Sailfish max",    "sailfish_max_count",       1.0,   5.0,   0.0,  200.0),
     _ToggleItem("SF starvation", "sailfish_starvation_enabled"),
     _ToggleItem("SF repro",      "sailfish_reproduction_enabled"),
@@ -401,12 +414,12 @@ def _help_text(item: "_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRo
     """Return the explanation of a row, or "" when it has none.
 
     Args:
-        item: Any menu row.  Only ``_MenuItem`` rows can carry an explanation.
+        item: Any menu row.  Numeric and on/off rows can carry an explanation.
 
     Returns:
         The text for the box below the panel.  The function has no side effects.
     """
-    return item.help_text if isinstance(item, _MenuItem) else ""
+    return getattr(item, "help_text", "")
 
 
 def _footer_text(item: "_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow") -> str:

@@ -41,11 +41,15 @@ import dataclasses
 import json
 import pathlib
 import typing
+from functools import partial
 from typing import Any
 
 from config.config import (
+    ENERGY_RANGES,
     SimConfig,
     validate_capture_handling_time,
+    validate_energy_marks,
+    validate_energy_setting,
     validate_handling_speed_mult,
 )
 
@@ -80,7 +84,15 @@ _VALID_SAILFISH_MODES: frozenset[str] = frozenset({
 _RANGE_CHECKS: dict[str, Any] = {
     "sailfish_capture_handling_time": validate_capture_handling_time,
     "sailfish_handling_speed_mult": validate_handling_speed_mult,
+    **{name: partial(validate_energy_setting, name) for name in ENERGY_RANGES},
 }
+
+# Reserve marks that must fit together, in the order of validate_energy_marks().
+_ENERGY_MARKS: tuple[str, ...] = (
+    "sailfish_energy_hungry_below",
+    "sailfish_energy_sated_above",
+    "sailfish_energy_capacity",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -216,8 +228,9 @@ def load_overrides() -> dict[str, Any]:
             continue
         try:
             coerced = _coerce(key, value, hints[key])
-        except (ValueError, TypeError):
-            # Type mismatch — fall back to the code default for this field.
+        except (ValueError, TypeError, OverflowError):
+            # Type mismatch, or an integer too large for a float — fall back to the
+            # code default for this field.
             continue
 
         # ── String-field validation ───────────────────────────────────
@@ -240,6 +253,16 @@ def load_overrides() -> dict[str, Any]:
         # Don't overwrite an already-migrated value with a stale one.
         if key not in result:
             result[key] = coerced
+
+    # The reserve marks are valid only as a set.  If the saved ones contradict
+    # each other or the defaults, all three fall back to the defaults.
+    try:
+        validate_energy_marks(*(
+            result.get(name, getattr(SimConfig, name)) for name in _ENERGY_MARKS
+        ))
+    except ValueError:
+        for name in _ENERGY_MARKS:
+            result.pop(name, None)
 
     return result
 
