@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from config.config import SimConfig
+from sim.energy import effort_cost
 from sim.spatial_hash import SpatialHash
 
 if TYPE_CHECKING:
@@ -592,11 +593,18 @@ class Simulation:
 
         # ── Ecology pass: sailfish energy + eating + starvation ──────────────
         if self.sailfish:
+            effort_glide = (self.config.sailfish_glide_length
+                            if self.config.sailfish_effort_cost_enabled else 0.0)
             for sf in self.sailfish:
                 sf.age += dt
-                # Energy reserve: charge this step at the speed just swum, before
-                # the eating pass can credit a capture (order: sim/energy.py).
-                sf.energy.spend(sf.speed, dt, self.config.sailfish_energy_speed_cost)
+                # Energy reserve: charge this step at the speed just swum, or for the
+                # effort made in it, before the eating pass can credit a capture
+                # (order: sim/energy.py).
+                if effort_glide > 0.0:
+                    sf.energy.charge(effort_cost(
+                        sf.swim_work, dt, self.config.sailfish_energy_speed_cost, effort_glide))
+                else:
+                    sf.energy.spend(sf.speed, dt, self.config.sailfish_energy_speed_cost)
                 # Capture handling time.  It runs here, before the eating pass
                 # that sets it, so a new timer is never shortened by the step of
                 # its own capture.  The tolerance absorbs the rounding residue of

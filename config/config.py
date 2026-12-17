@@ -70,6 +70,23 @@ def validate_handling_speed_mult(mult: float) -> None:
         )
 
 
+def validate_glide_length(length: float) -> None:
+    """Check a value for ``SimConfig.sailfish_glide_length``.
+
+    Args:
+        length: Proposed glide length in pixels; 0 switches the mechanism off.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        ValueError: If *length* is not from 0 to 10,000, or is NaN.
+        TypeError: If *length* is not a real number.
+    """
+    if not 0.0 <= length <= 10_000.0:
+        raise ValueError(f"sailfish_glide_length must be from 0 to 10000, got {length!r}")
+
+
 def validate_target_reach_weight(weight: float) -> None:
     """Check a value for ``SimConfig.sailfish_target_reach_weight``.
 
@@ -412,6 +429,18 @@ class SimConfig:
     # can produce jittery heading changes.  During burst attacks this is
     # multiplied by sailfish_burst_force_mult.
     sailfish_max_force: float = 120.0
+
+    # Glide length of a sailfish in pixels: how far it coasts.  A fish that is faster
+    # than it wants to be loses 63 % of its speed over this distance (more over each
+    # further one), and brakes on top of that where its steering points backwards.
+    #     0         off: speed limits cut the speed within one step, as before
+    #     250-1000  the range that was studied; 500 is the main value
+    # Above 0 the sum of all steering forces is also limited to that of a full chase
+    # (sailfish_max_force times the larger pursuit weight, times the burst multiplier in
+    # a burst), and a fish below sailfish_min_speed speeds up instead of jumping there.
+    # What the fish wants to do does not change.  Details: sim/swimming.py.  The value
+    # is exploratory; it has not been measured for sailfish.  From 0 to 10,000.
+    sailfish_glide_length: float = 0.0
 
     # Detection radius within which a sailfish can see sardines and begin
     # tracking the school center-of-mass (pixels).  This is the outermost
@@ -1378,6 +1407,12 @@ class SimConfig:
     #     starvation                    sailfish_starvation_enabled (False = not read)
     # Reproduction counts captures and neither reads nor spends the reserve.
 
+    # Cost of the effort instead of the speed.  When True, speeding up costs extra,
+    # coasting costs no more than rest, and braking costs energy too (a quarter of the
+    # same work of pushing).  At a steady speed the cost stays the formula above.  Needs
+    # a glide length above 0; otherwise it has no effect.  See sim/energy.py.
+    sailfish_effort_cost_enabled: bool = False
+
     # Economical swimming while sated.  A sated fish cannot swim faster than
     #     max(sailfish_min_speed, sailfish_max_speed * sailfish_sated_speed_mult)
     # in any state, bursts included.  No other rule changes: it still picks targets,
@@ -1575,13 +1610,18 @@ class SimConfig:
         Raises:
             ValueError: If ``sailfish_capture_handling_time`` is negative,
                 infinite, or NaN, if ``sailfish_handling_speed_mult`` is not
-                above 0 and at most 1, if ``sailfish_target_reach_weight`` is not
+                above 0 and at most 1, if ``sailfish_glide_length`` is not
+                between 0 and 10,000, if ``sailfish_target_reach_weight`` is not
                 between 0 and 5, if an energy setting is out of range, or if the
                 energy marks do not fit together.
             TypeError: If one of these settings has the wrong type.
         """
         validate_capture_handling_time(self.sailfish_capture_handling_time)
         validate_handling_speed_mult(self.sailfish_handling_speed_mult)
+        validate_glide_length(self.sailfish_glide_length)
+        if not isinstance(self.sailfish_effort_cost_enabled, bool):
+            raise TypeError("sailfish_effort_cost_enabled must be a bool, "
+                            f"got {self.sailfish_effort_cost_enabled!r}")
         validate_target_reach_weight(self.sailfish_target_reach_weight)
         for name in ENERGY_RANGES:
             validate_energy_setting(name, getattr(self, name))

@@ -180,6 +180,10 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     # Movement
     _MenuItem("Sailfish speed",  "sailfish_max_speed",      10.0,  50.0,  50.0,  600.0),
     _MenuItem("Sailfish force",  "sailfish_max_force",      10.0,  50.0,  10.0,  600.0),
+    _MenuItem("Glide length",    "sailfish_glide_length",   50.0, 250.0,   0.0, 2000.0,
+              help_text="How far a sailfish coasts (px). Over this distance a "
+                        "fish that is too fast loses 63 % of its speed. "
+                        "0 = off: speed limits act at once."),
     # Sailfish-to-sailfish flocking
     _MenuItem("SF sep weight",   "weight_sailfish_separation",  0.1,   1.0,   0.0,   10.0),
     _MenuItem("SF sep radius",   "radius_sailfish_separation",  2.0,  20.0,   5.0,  200.0),

@@ -3971,6 +3971,441 @@ class TestSailfishHandlingSpeed(unittest.TestCase):
                 self.assertTrue(all(row.sum() == entry[3] for row, entry in zip(food, log)))
 
 
+class TestSailfishSwimming(unittest.TestCase):
+    """Check how the speed of a sailfish follows the speed it wants.
+
+    Values used here: glide length 500 px, cruise speed 250 px/s, minimum speed
+    80 px/s, bursts of 500 px/s.  All steering together is limited to 240 px/s^2 (twice
+    the maximum force, the weight of a target pursuit) and to 360 in a burst.
+    """
+
+    DT = 1 / 60
+    G = 500.0
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _swim(self, before, push=(0.0, 0.0), wanted=250.0, minimum=80.0, dt=DT,
+              glide=G, strongest=240.0):
+        """Run one step of the rule.
+
+        Args:
+            before: Velocity before the step.
+            push: Steering acceleration (px/s^2).
+            wanted, minimum, dt, glide, strongest: See sim.swimming.swim().
+
+        Returns:
+            (velocity as an array, work, emergency).
+        """
+        from sim.swimming import swim
+        vx, vy, work, emergency = swim(
+            before[0], before[1], before[0] + push[0] * dt, before[1] + push[1] * dt,
+            dt, wanted, minimum, glide, strongest)
+        return np.array([vx, vy]), work, emergency
+
+    def _fish(self, *args, **overrides):
+        """Build one fish in an empty sea with the glide length on.
+
+        Args and return value: see TestSailfishEnergy._fish().
+        """
+        return TestSailfishEnergy()._fish(
+            *args, **{**dict(sailfish_glide_length=self.G), **overrides})
+
+    def _steer(self, fish, *push):
+        """Replace the steering of *fish* by a fixed acceleration (px/s^2)."""
+        def forces():
+            fish.acceleration[:] = push
+        fish._compute_forces = forces
+
+    def _follow(self, sim, fish, steps, change=None):
+        """Run the program and check every step against the limits.
+
+        Args:
+            sim, fish: From _fish().
+            steps: Number of steps of DT seconds.
+            change: {step: function without arguments}, called before that step.
+
+        Returns:
+            The speeds, the first one before the first step.
+        """
+        speeds = [fish.speed]
+        for k in range(steps):
+            if change and k in change:
+                change[k]()
+            before, where = fish.velocity.copy(), fish.position.copy()
+            sim.update(self.DT)
+            drag = float(np.hypot(*before)) * fish.speed * self.DT / self.G
+            most = fish.max_force * 2.0 * self.DT + drag + 1e-9
+            self.assertLessEqual(float(np.hypot(*(fish.velocity - before))), most, k)
+            moved = fish.position - where
+            size = np.array([sim.config.window_width, sim.config.window_height])
+            moved -= size * np.round(moved / size)
+            np.testing.assert_allclose(moved, fish.velocity * self.DT, atol=1e-9)
+            speeds.append(fish.speed)
+        self.assertEqual(fish.speed_emergencies, 0)
+        return speeds
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_defaults_are_off_and_invalid_values_are_rejected(self):
+        """Both settings are off by default; unusable values raise an error.
+
+        No arguments; returns None.
+        """
+        self.assertEqual(SimConfig().sailfish_glide_length, 0.0)
+        self.assertIs(SimConfig().sailfish_effort_cost_enabled, False)
+        for bad in (-1.0, 10_001.0, math.nan, math.inf, -math.inf):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                SimConfig(sailfish_glide_length=bad)
+        for field, bad in (("sailfish_glide_length", "500"), ("sailfish_glide_length", None),
+                           ("sailfish_effort_cost_enabled", 1),
+                           ("sailfish_effort_cost_enabled", None)):
+            with self.subTest(field=field, value=bad), self.assertRaises(TypeError):
+                SimConfig(**{field: bad})
+        for good in (0, 0.0, 250, 500.0, 10_000):
+            SimConfig(sailfish_glide_length=good)
+
+    def test_saved_settings(self):
+        """Valid values load and save; missing and invalid values give the default.
+
+        Uses a temporary file, never the real boids_overrides.json.  No
+        arguments; returns None.
+        """
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for text, expected in (("500", 500.0), ("0", 0.0), ("-5", 0.0),
+                                       ("20000", 0.0), ("NaN", 0.0), ("null", 0.0)):
+                    with self.subTest(value=text):
+                        path.write_text(f'{{"sailfish_glide_length": {text}}}')
+                        loaded = SimConfig(**config_io.load_overrides())
+                        self.assertEqual(loaded.sailfish_glide_length, expected)
+                config_io.save_config(SimConfig(sailfish_glide_length=250.0,
+                                                sailfish_effort_cost_enabled=True))
+                loaded = SimConfig(**config_io.load_overrides())
+        self.assertEqual(loaded.sailfish_glide_length, 250.0)
+        self.assertIs(loaded.sailfish_effort_cost_enabled, True)
+
+    def test_menu_row(self):
+        """Every menu value is valid, and the row reaches 0, 250, 500 and 1000.
+
+        No arguments; returns None.
+        """
+        import config.config_menu as menu
+        row = next(r for r in menu._ROWS
+                   if getattr(r, "field", None) == "sailfish_glide_length")
+        for value in (row.min_val, 250.0, 500.0, 1000.0, row.max_val):
+            self.assertTrue((value / row.step).is_integer())
+            menu._row_text(row, SimConfig(sailfish_glide_length=value), False)
+        self.assertEqual(row.min_val, 0.0)
+        self.assertIn("0 = off", menu._help_text(row))
+
+    # ── The rule itself ───────────────────────────────────────────────
+
+    def test_coasting_follows_the_glide_length(self):
+        """Without steering the speed is v0 / (1 + v0 t / G) at every step length:
+        e-fold less per glide length travelled.
+
+        No arguments; returns None.
+        """
+        for glide in (250.0, 500.0, 1000.0):
+            for dt in (1 / 240, 1 / 60, 1 / 20):
+                v, x, steps = np.array([400.0, 0.0]), 0.0, round(3.0 / dt)
+                for _ in range(steps):
+                    old = v[0]
+                    v, work, _ = self._swim(v, wanted=20.0, minimum=0.0, dt=dt, glide=glide)
+                    x += (old + v[0]) / 2 * dt
+                    self.assertAlmostEqual(work, 0.0, places=6)       # no muscle work
+                self.assertAlmostEqual(v[0], 400.0 / (1 + 400.0 * 3.0 / glide), places=9)
+                self.assertAlmostEqual(v[0] / (400.0 * math.exp(-x / glide)), 1.0, delta=0.02)
+
+    def test_drag_grows_with_speed_and_ends_at_the_wanted_speed(self):
+        """Drag slows a faster fish more, never below the wanted speed, and is absent
+        at that speed.
+
+        No arguments; returns None.
+        """
+        loss = [s - self._swim((s, 0.0), wanted=80.0)[0][0] for s in (80.0, 120.0, 250.0, 500.0)]
+        self.assertEqual(loss[0], 0.0)
+        self.assertEqual(loss, sorted(loss))
+        self.assertAlmostEqual(loss[3] / loss[2], 4.0, delta=0.1)      # square of the speed
+        self.assertEqual(self._swim((80.1, 0.0), wanted=80.0)[0][0], 80.0)
+        self.assertEqual(self._swim((300.0, 0.0), wanted=80.0, dt=10.0, glide=1.0)[0][0], 80.0)
+
+    def test_braking_adds_to_drag_and_never_reverses(self):
+        """Backward steering slows more than drag alone, by no more than the limit, and
+        at the wanted speed the fish stops braking.
+
+        No arguments; returns None.
+        """
+        for s in (90.0, 250.0, 500.0):
+            coast = self._swim((s, 0.0), wanted=80.0)[0][0]
+            for push in (-60.0, -240.0, -5000.0):
+                v, work, _ = self._swim((s, 0.0), (push, 0.0), wanted=80.0)
+                self.assertLess(v[0], coast)
+                self.assertGreaterEqual(v[0], max(80.0, coast - 240.0 * self.DT - 1e-9))
+                self.assertEqual(v[1], 0.0)
+                self.assertLess(work, 0.0)
+        self.assertEqual(self._swim((80.0, 0.0), (-5000.0, 0.0), wanted=80.0)[0][0], 80.0)
+        # A fish above the wanted speed does not push: forward steering changes nothing.
+        self.assertEqual(self._swim((400.0, 0.0), (240.0, 0.0))[1] > 0, False)
+
+    def test_turning_is_limited_and_adds_no_speed(self):
+        """A steady sideways force turns the fish at force / speed, on a circle of radius
+        speed^2 / force, at constant speed.
+
+        No arguments; returns None.
+        """
+        for s in (80.0, 250.0):
+            v = np.array([s, 0.0])
+            for _ in range(60):
+                side = 5000.0 * np.array([-v[1], v[0]]) / s           # far above the limit
+                new, _, _ = self._swim(v, side)
+                turn = math.atan2(v[0] * new[1] - v[1] * new[0], v @ new)
+                self.assertAlmostEqual(turn, math.atan(240.0 * self.DT / s), places=9)
+                self.assertAlmostEqual(float(np.hypot(*new)), s, places=9)
+                v = new
+
+    def test_minimum_speed_is_reached_by_swimming(self):
+        """A slow fish reaches 80 px/s at 240 px/s^2, in any direction; its wanted speed
+        still counts if that is lower.
+
+        No arguments; returns None.
+        """
+        for start in ((0.0, 0.0), (3.0, 0.0), (0.0, -50.0)):
+            v = np.array(start)
+            for _ in range(25):
+                new, _, _ = self._swim(v)
+                s0, s1 = float(np.hypot(*v)), float(np.hypot(*new))
+                self.assertAlmostEqual(s1, min(80.0, s0 + 4.0), places=9)
+                v = new
+        self.assertEqual(self._swim((30.0, 0.0), wanted=30.0)[0][0], 30.0)
+        # Held against backward steering, and no jump while turning on the spot.
+        self.assertAlmostEqual(self._swim((80.0, 0.0), (-240.0, 0.0))[0][0], 80.0)
+        v = self._swim((1.0, 0.0), (0.0, 5000.0))[0]
+        self.assertLessEqual(float(np.hypot(*(v - (1.0, 0.0)))), 4.0 + 1e-9)
+
+    def test_random_steps_stay_inside_the_limits(self):
+        """Whatever the forces: finite, at most the wanted or the previous speed, and a
+        change of velocity of at most strength and drag together.
+
+        No arguments; returns None.
+        """
+        rng = np.random.default_rng(3)
+        for _ in range(4000):
+            s, a, f = rng.uniform(0, 600), rng.uniform(0, 2 * math.pi), rng.uniform(0, 1500)
+            wanted, dt = rng.choice([80.0, 175.0, 250.0, 500.0]), rng.choice([1 / 240, 1 / 60, 1 / 20])
+            v, work, emergency = self._swim((s, 0.0), (f * math.cos(a), f * math.sin(a)), wanted, dt=dt)
+            speed = float(np.hypot(*v))
+            self.assertLessEqual(speed, max(wanted, s) + 1e-9)
+            drag = s * speed * dt / self.G if s > wanted else 0.0
+            self.assertLessEqual(float(np.hypot(v[0] - s, v[1])), 1.08 * 240.0 * dt + drag + 1e-9)
+            self.assertTrue(math.isfinite(work) and not emergency)
+
+    def test_the_safety_net_acts_only_on_broken_input(self):
+        """Values that are not finite or absurdly large are caught and reported.
+
+        No arguments; returns None.
+        """
+        for before, push in (((math.nan, 0.0), (0.0, 0.0)), ((math.inf, 0.0), (0.0, 0.0)),
+                             ((1e6, 0.0), (0.0, 0.0)), ((100.0, 0.0), (math.nan, 0.0)),
+                             ((100.0, 0.0), (math.inf, 1.0))):
+            with self.subTest(before=before, push=push):
+                v, work, emergency = self._swim(before, push)
+                self.assertTrue(emergency)
+                self.assertTrue(np.isfinite(v).all() and math.isfinite(work))
+                self.assertLessEqual(float(np.hypot(*v)), 10_000.0)
+
+    # ── Every change of state, in the program ─────────────────────────
+
+    def test_start_and_end_of_a_burst(self):
+        """A burst builds up and fades; the caps of the state stay as they were.
+
+        No arguments; returns None.
+        """
+        sim, fish = self._fish("track_school", 250.0, 0.0)
+        push = [240.0]
+
+        def forces():
+            fish.acceleration[:] = push[0] * fish.velocity / fish.speed
+
+        def burst():
+            fish.state, fish._burst_timer, push[0] = "burst_attack", 9.0, 360.0
+
+        def calm():
+            fish.state, fish._burst_timer, push[0] = "track_school", 0.0, 0.0
+        fish._compute_forces = forces
+        speeds = self._follow(sim, fish, 240, {10: burst, 70: calm})
+        self.assertAlmostEqual(speeds[10], 250.0)
+        self.assertAlmostEqual(speeds[11], 256.0)                     # 360 px/s^2 for a step
+        self.assertAlmostEqual(max(speeds), 500.0)
+        self.assertAlmostEqual(speeds[70], 500.0)
+        self.assertAlmostEqual(speeds[71], 500.0 / (1 + 500.0 * self.DT / self.G))
+        self.assertGreater(speeds[100], 300.0)
+        self.assertAlmostEqual(speeds[-1], 250.0)
+        self.assertEqual(fish.max_speed, 250.0)
+
+    def test_handling_and_sated_limits_come_and_go_smoothly(self):
+        """Capture handling, its end, being sated and getting hungry again change the
+        wanted speed at once and the speed gradually.
+
+        No arguments; returns None.
+        """
+        sim, fish = self._fish("track_school", 250.0, 0.0, sailfish_handling_speed_mult=0.5,
+                               sailfish_sated_speed_mult=0.32, sailfish_burst_speed_mult=2.0)
+        fish._compute_forces = lambda: fish.acceleration.__setitem__(
+            slice(None), 2.0 * (fish.max_speed * fish.velocity / fish.speed - fish.velocity))
+        speeds = self._follow(sim, fish, 900, {
+            5: lambda: setattr(fish, "_handling_timer", 3.0),
+            400: lambda: setattr(fish.energy, "sated", True) or setattr(fish.energy, "reserve", 120.0),
+            700: lambda: setattr(fish.energy, "reserve", 41.0)})
+        self.assertAlmostEqual(speeds[5], 250.0)
+        self.assertGreater(speeds[6], 240.0)
+        self.assertAlmostEqual(speeds[184], 125.0, delta=1.0)        # end of handling
+        self.assertLess(speeds[186], 130.0)
+        self.assertAlmostEqual(speeds[400], 250.0, delta=1.0)
+        self.assertGreater(speeds[401], 240.0)
+        self.assertAlmostEqual(speeds[700], 80.0, delta=1.0)
+        self.assertFalse(fish.energy.sated)
+        self.assertAlmostEqual(speeds[-1], 250.0, delta=10.0)
+
+    def test_runtime_changes_and_the_world_edge(self):
+        """Lower speed, minimum speed and glide length can change while swimming, and
+        wrapping around the edge leaves the velocity alone.
+
+        No arguments; returns None.
+        """
+        import dataclasses
+        sim, fish = self._fish("patrol", 250.0, 0.0)
+        self._steer(fish, 0.0, 0.0)
+
+        def change(**fields):
+            return lambda: sim.apply_config(dataclasses.replace(sim.config, **fields))
+        speeds = self._follow(sim, fish, 400, {
+            100: change(sailfish_max_speed=150.0),
+            200: change(sailfish_max_speed=400.0, sailfish_min_speed=200.0)})
+        self.assertGreater(speeds[101], 245.0)
+        self.assertGreater(250.0 * 400 * self.DT, sim.config.window_width)    # went around
+        self.assertAlmostEqual(speeds[200], 150.0, delta=1.0)
+        self.assertAlmostEqual(speeds[-1], 200.0)
+        change(sailfish_glide_length=0.0, sailfish_max_speed=100.0, sailfish_min_speed=80.0)()
+        sim.update(self.DT)
+        self.assertAlmostEqual(fish.speed, 100.0)                     # off: at once again
+
+    def test_a_school_hunt_keeps_every_limit(self):
+        """Eight fish hunting 600 sardines: no step changes a velocity by more than
+        strength and drag allow, on the CPU path, with handling, rest and bursts.
+
+        No arguments; returns None.
+        """
+        import unittest.mock
+        from sim.sailfish import Sailfish
+        seen, states, update = [], set(), Sailfish.update
+
+        def watched(fish, dt):
+            before = fish.velocity.copy()
+            update(fish, dt)
+            drag = float(np.hypot(*before)) * fish.speed * dt / self.G
+            seen.append((float(np.hypot(*(fish.velocity - before))) - drag) / (fish.max_force * dt))
+            states.add(fish.state)
+            self.assertEqual(fish.speed_emergencies, 0)
+        with unittest.mock.patch.object(Sailfish, "update", watched):
+            log = TestSailfishCaptureHandling()._school_run(
+                240, sailfish_glide_length=self.G, sailfish_capture_handling_time=0.5,
+                sailfish_sated_speed_mult=0.32, sailfish_energy_hungry_below=60.0,
+                sailfish_energy_sated_above=80.0, sailfish_effort_cost_enabled=True)
+        self.assertLessEqual(max(seen), 2.0 * 1.08)
+        self.assertGreater(max(seen), 1.9)                            # the limit is in use
+        self.assertGreater(log[-1][3], 0)
+        self.assertIn("burst_attack", states)
+
+    def test_only_the_velocity_rule_changes(self):
+        """The glide length changes neither caps, timers, states nor steering of a step.
+
+        No arguments; returns None.
+        """
+        for state in TestSailfishHandlingSpeed.STATES:
+            seen = []
+            for glide in (0.0, self.G):
+                sim, fish = self._fish(state, 240.0, 1.0, sailfish_glide_length=glide,
+                                       sailfish_handling_speed_mult=0.7)
+                forces, steer = fish._compute_forces, []
+
+                def noted(forces=forces, fish=fish, steer=steer):
+                    forces()
+                    steer.extend(fish.acceleration)
+                fish._compute_forces = noted
+                np.random.seed(2)
+                import random
+                random.seed(2)
+                sim.update(self.DT)
+                seen.append((steer, fish.state, fish.max_speed, fish.max_force,
+                             fish._handling_timer, fish._burst_timer, fish._recovery_timer,
+                             fish._target_lock_timer))
+            with self.subTest(state=state):
+                self.assertEqual(*seen)
+
+    # ── Energy ────────────────────────────────────────────────────────
+
+    def test_work_balances_motion_and_drag(self):
+        """The work of many steps equals the gain of motion energy plus what drag took.
+
+        No arguments; returns None.
+        """
+        rng = np.random.default_rng(4)
+        v, total, lost = np.array([120.0, 0.0]), 0.0, 0.0
+        first = v @ v / 2
+        for k in range(2000):
+            s0 = float(np.hypot(*v))
+            v, work, _ = self._swim(v, rng.uniform(-300, 300, 2), wanted=(250.0, 80.0)[k // 100 % 2])
+            s1 = float(np.hypot(*v))
+            total += work
+            lost += s0 * s1 * (s0 + s1) / 2 * self.DT / self.G
+        self.assertAlmostEqual(total / (v @ v / 2 - first + lost), 1.0, places=9)
+
+    def test_effort_cost_by_hand(self):
+        """Steady swimming costs what it always did; pushing costs more, coasting only
+        rest, braking a quarter of the same pushing work.
+
+        No arguments; returns None.
+        """
+        from sim.energy import effort_cost, steady_cost
+        for s in (80.0, 250.0, 500.0):
+            _, work, _ = self._swim((s, 0.0), (1.0, 0.0), wanted=s)
+            self.assertAlmostEqual(effort_cost(work, self.DT, 3.0, self.G),
+                                   steady_cost(s, self.DT, 3.0), places=12)
+        self.assertEqual(effort_cost(0.0, self.DT, 3.0, self.G), self.DT)
+        push = effort_cost(1000.0, self.DT, 3.0, self.G) - self.DT
+        self.assertAlmostEqual(push, 3.0 * 500.0 / 250.0 ** 3 * 1000.0)
+        self.assertAlmostEqual(effort_cost(-1000.0, self.DT, 3.0, self.G) - self.DT, push / 4)
+
+    def test_program_charges_effort_only_when_asked(self):
+        """The account books the effort of the step with both settings on, and the speed
+        otherwise.
+
+        No arguments; returns None.
+        """
+        from sim.energy import effort_cost, steady_cost
+        for glide, effort in ((0.0, True), (self.G, False), (self.G, True)):
+            for push, cap in ((-100.0, 80.0), (0.0, 80.0), (200.0, 400.0)):
+                with self.subTest(glide=glide, effort=effort, push=push):
+                    sim, fish = self._fish("patrol", 250.0, 0.0, sailfish_glide_length=glide,
+                                           sailfish_max_speed=cap, sailfish_effort_cost_enabled=effort)
+                    self._steer(fish, push, 0.0)
+                    sim.update(self.DT)
+                    cost = (effort_cost(fish.swim_work, self.DT, 3.0, glide) if glide and effort
+                            else steady_cost(fish.speed, self.DT, 3.0))
+                    self.assertEqual(fish.energy.requested, cost)
+                    self.assertAlmostEqual(fish.energy.reserve, 70.0 - cost)
+                    if glide and effort:
+                        rest = cost - self.DT
+                        self.assertTrue(rest > 1e-6 if push else abs(rest) < 1e-9)
+
+
 class TestSailfishEnergy(unittest.TestCase):
     """Check the energy reserve: settings, account, hunger state, and speed limit.
 

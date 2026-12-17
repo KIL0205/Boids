@@ -72,6 +72,7 @@ from transitions import Machine
 
 from sim.boid import Boid
 from sim.energy import EnergyAccount
+from sim.swimming import swim
 from config.config import SimConfig
 
 if TYPE_CHECKING:
@@ -363,6 +364,13 @@ class Sailfish(Boid):
 
         # ── Ecology ───────────────────────────────────────────────────
         self.food_counter: float = 0.0            # captures; used for births only
+        # Swimming with a glide length (sim/swimming.py): velocity before the running
+        # step, muscle work of the last step, and how often the numerical safety net
+        # had to act (it should never).
+        self._vx_before: float = 0.0
+        self._vy_before: float = 0.0
+        self.swim_work: float = 0.0
+        self.speed_emergencies: int = 0
         self.age:          float = 0.0
         # Energy reserve, kept by Simulation.  Hunger, the hungry or sated state,
         # and starvation all follow from it.  A new fish starts halfway between
@@ -452,6 +460,8 @@ class Sailfish(Boid):
         lower the speed cap further, in every state; the lowest cap counts.
         """
         self._dt = dt
+        self._vx_before = float(self.velocity[0])
+        self._vy_before = float(self.velocity[1])
         cfg = self._config
         if self._burst_timer > 0.0 and self.state == "burst_attack":
             self.max_speed = cfg.sailfish_max_speed * cfg.sailfish_burst_speed_mult
@@ -482,6 +492,25 @@ class Sailfish(Boid):
         cfg = self._config
         limit = max(cfg.sailfish_min_speed, cfg.sailfish_max_speed * share)
         self.max_speed = min(self.max_speed, limit)
+
+    def _clamp_speed(self) -> None:
+        """Turn the steering forces of this step into a velocity.
+
+        Called by ``Boid.update`` after it has added them.  With a glide length of 0
+        the speed cap cuts the speed at once, as for every other boid.  Otherwise the
+        cap is the speed the fish wants, and sim/swimming.py works out the speed it has.
+        """
+        cfg = self._config
+        if cfg.sailfish_glide_length <= 0.0:
+            super()._clamp_speed()
+            return
+        velocity = self.velocity
+        velocity[0], velocity[1], self.swim_work, emergency = swim(
+            self._vx_before, self._vy_before, float(velocity[0]), float(velocity[1]),
+            self._dt, self.max_speed, self.min_speed, cfg.sailfish_glide_length,
+            self.max_force * max(1.0, cfg.weight_pursuit, cfg.weight_target_pursuit),
+        )
+        self.speed_emergencies += emergency
 
     # ------------------------------------------------------------------ #
     # Force computation                                                    #

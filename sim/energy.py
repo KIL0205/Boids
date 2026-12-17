@@ -31,7 +31,8 @@ Order within one ``Simulation.update()`` step
 ---------------------------------------------
 1. Movement.  The speed limit of a sated fish uses ``sated`` as the previous step
    left it (``Sailfish.update``).
-2. ``spend()`` for the whole step, at the speed reached in it.
+2. ``spend()`` for the whole step, at the speed reached in it, or ``charge()`` with
+   the effort of the step (``sailfish_effort_cost_enabled``).
 3. ``gain()``, if the fish is credited with a capture in this step.  The meal first
    settles the shortfall of step 2.
 4. ``update_sated()``, once, from the reserve that steps 2 and 3 left.
@@ -49,6 +50,42 @@ import math
 # Fixed on purpose: tied to a configured cruise speed, it would make the same
 # swimming speed cost more for a fish that is set up to swim slowly.
 REFERENCE_SPEED: float = 250.0
+
+
+# Cost of braking as a share of the cost of pushing with the same work.  Muscles that
+# yield under load use roughly a fifth to a quarter of the energy of muscles that do
+# the same work by shortening.  That is known from land animals; nothing has been
+# measured for braking fish, so the value is an assumption.
+BRAKING_COST: float = 0.25
+
+
+def steady_cost(speed: float, dt: float, speed_cost: float) -> float:
+    """Return the cost of one step of swimming steadily at *speed*.
+
+    Args:
+        speed: Speed during the step (px/s).
+        dt: Length of the step (simulated seconds).
+        speed_cost: Extra cost per second at ``REFERENCE_SPEED``, in units.
+    """
+    ratio = speed / REFERENCE_SPEED
+    return dt * (1.0 + speed_cost * ratio * ratio * ratio)
+
+
+def effort_cost(work: float, dt: float, speed_cost: float, glide: float) -> float:
+    """Return the cost of one step from the work the muscles did in it.
+
+    At a steady speed this equals ``steady_cost()``.  Speeding up costs more, coasting
+    costs only the second at rest, and braking costs ``BRAKING_COST`` of the same work
+    of pushing.  No energy ever comes back.  Turning at a steady speed is not charged.
+
+    Args:
+        work: Work per unit of mass, from ``sim.swimming.swim()``.
+        dt: Length of the step (simulated seconds).
+        speed_cost: As in ``steady_cost()``.
+        glide: Glide length (px), above 0.
+    """
+    share = work if work >= 0.0 else -BRAKING_COST * work
+    return dt + speed_cost * glide / REFERENCE_SPEED ** 3 * share
 
 
 class EnergyAccount:
@@ -115,15 +152,11 @@ class EnergyAccount:
         return self.shortfall > 0.0
 
     def spend(self, speed: float, dt: float, speed_cost: float) -> None:
-        """Charge one step of swimming.
+        """Charge one step of steady swimming; see ``steady_cost()``."""
+        self.charge(steady_cost(speed, dt, speed_cost))
 
-        Args:
-            speed: Speed during the step (px/s).
-            dt: Length of the step (simulated seconds).
-            speed_cost: Extra cost per second at ``REFERENCE_SPEED``, in units.
-        """
-        ratio = speed / REFERENCE_SPEED
-        cost = dt * (1.0 + speed_cost * ratio * ratio * ratio)
+    def charge(self, cost: float) -> None:
+        """Charge *cost* units for one step."""
         paid = min(cost, self.reserve)
         self.requested += cost
         self.supported += paid

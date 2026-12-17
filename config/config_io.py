@@ -50,6 +50,7 @@ from config.config import (
     validate_capture_handling_time,
     validate_energy_marks,
     validate_energy_setting,
+    validate_glide_length,
     validate_handling_speed_mult,
     validate_target_reach_weight,
 )
@@ -87,6 +88,7 @@ _VALID_SAILFISH_MODES: frozenset[str] = frozenset({
 # Fields whose range SimConfig checks, with the function that checks each one.
 _RANGE_CHECKS: dict[str, Any] = {
     "sailfish_capture_handling_time": validate_capture_handling_time,
+    "sailfish_glide_length": validate_glide_length,
     "sailfish_handling_speed_mult": validate_handling_speed_mult,
     "sailfish_target_reach_weight": validate_target_reach_weight,
     **{name: partial(validate_energy_setting, name) for name in ENERGY_RANGES},
