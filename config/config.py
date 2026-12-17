@@ -181,6 +181,26 @@ def validate_flee_near_radius(radius: float) -> None:
         raise ValueError(f"radius_flee_near must be from 0 to 10000, got {radius!r}")
 
 
+def validate_capture_side_reach(reach: float) -> None:
+    """Check a value for ``SimConfig.sailfish_capture_side_reach``.
+
+    Args:
+        reach: Proposed distance in pixels; 0 switches the mechanism off.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *reach* is not a real number, or is a bool.
+        ValueError: If *reach* is not from 0 to 10,000, or is NaN.
+    """
+    if isinstance(reach, bool) or not isinstance(reach, numbers.Real):
+        raise TypeError(f"sailfish_capture_side_reach must be a number, got {reach!r}")
+    if not 0.0 <= reach <= 10_000.0:                                     # rejects NaN too
+        raise ValueError(
+            f"sailfish_capture_side_reach must be from 0 to 10000, got {reach!r}")
+
+
 def validate_escape_angle(angle: float) -> None:
     """Check a value for ``SimConfig.sardine_escape_angle``.
 
@@ -1496,6 +1516,19 @@ class SimConfig:
     # eating trivially easy and can wipe out schools too quickly.
     sailfish_eat_radius: float = 25.0
 
+    # Capture only in front of the fish (pixels).  0 = off: any sardine within
+    # sailfish_eat_radius is eaten, whatever its direction (original rule).  Above
+    # 0, a sardine must also be ahead of the sailfish and at most this far to the
+    # side of its course; of these, the nearest is eaten (sim/capture.py).  It need
+    # not be the target.  A sardine that slips past is simply not eaten: no waiting
+    # time, extra energy cost, or used-up burst follows.
+    # Changes only which sardine can be eaten, not how sailfish steer or choose: a
+    # fish still aims as if sailfish_eat_radius were enough in every direction.
+    # Values from sailfish_eat_radius upwards only demand "ahead".
+    # Experimental: 12 is the value under test, an assumption and not measured on
+    # sailfish.  Must be from 0 to 10,000.  Takes effect at once when changed.
+    sailfish_capture_side_reach: float = 0.0
+
     # Capture handling time (simulated seconds).  After a sailfish is credited
     # with a sardine it cannot capture another until this time has passed.
     # Only eating is blocked: steering, targeting, bursts, recovery, and the
@@ -1754,9 +1787,10 @@ class SimConfig:
         Raises:
             ValueError: If ``sailfish_capture_handling_time`` is negative,
                 infinite, or NaN, if ``sailfish_handling_speed_mult`` is not
-                above 0 and at most 1, if ``sailfish_glide_length`` is not
-                between 0 and 10,000, if ``sailfish_target_reach_weight`` is not
-                between 0 and 5, if a target-switching setting is out of range,
+                above 0 and at most 1, if ``sailfish_capture_side_reach`` or
+                ``sailfish_glide_length`` is not between 0 and 10,000, if
+                ``sailfish_target_reach_weight`` is not between 0 and 5, if a
+                target-switching setting is out of range,
                 if ``sardine_threat_rule`` is unknown, if
                 ``radius_flee_near`` is not between 0 and 10,000, if
                 ``sardine_escape_angle`` is not between 0 and 90, if an energy
@@ -1764,6 +1798,7 @@ class SimConfig:
                 together.
             TypeError: If one of these settings has the wrong type.
         """
+        validate_capture_side_reach(self.sailfish_capture_side_reach)
         validate_capture_handling_time(self.sailfish_capture_handling_time)
         validate_handling_speed_mult(self.sailfish_handling_speed_mult)
         validate_glide_length(self.sailfish_glide_length)

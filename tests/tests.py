@@ -9169,6 +9169,318 @@ class TestSardineEscapeAngle(_FleeingSardines):
 
 
 # =============================================================================
+# Capture only in front of the sailfish (sim/capture.py)
+# =============================================================================
+
+class TestCaptureInFront(_FleeingSardines):
+    """Check which sardine is eaten when ``sailfish_capture_side_reach`` is above 0.
+
+    Eating range 25 px, reach to the side 12 px.  Unless a test says otherwise the sailfish
+    stand still at (700, 350) and their velocity only gives their course.
+    """
+
+    STATES = ("track_school", "orbit_baitball", "target_lock", "burst_attack",
+              "baitball_strike")
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _sea(self, prey, hunters=((700.0, 350.0, 100.0, 0.0),), reach=12.0, still=True,
+             state="track_school", **overrides):
+        """Place hungry hunting sailfish and sardines.
+
+        Args:
+            prey, hunters: Rows (x, y, vx, vy).
+            reach: ``sailfish_capture_side_reach``.
+            still: Keep the sailfish where they are, with the velocity given.
+            state: State of every sailfish.
+        """
+        sim = self._world(self._cfg(sailfish_eat_radius=25.0, **{
+            "sailfish_capture_side_reach": reach, "sailfish_unique_capture_ownership": True,
+            **overrides}), prey, hunters)
+        for fish in sim.sailfish:
+            fish.state = state
+            if still:
+                fish.update = lambda dt: None
+        return sim
+
+    def _eaten(self, sim, steps=1):
+        """Run *steps* steps; return the numbers of the eaten sardines, in order."""
+        prey, gone = list(sim.sardines), []
+        for _ in range(steps):
+            sim.update(self.DT)
+            alive = {id(s) for s in sim.sardines}
+            gone += [i for i, s in enumerate(prey) if id(s) not in alive and i not in gone]
+        return gone
+
+    def _at(self, ahead, side, heading=0.0, reach=12.0, centre=(700.0, 350.0), speed=100.0):
+        """Return whether one sardine, *ahead* and *side* px off a fish, is eaten."""
+        c, s = math.cos(math.radians(heading)), math.sin(math.radians(heading))
+        x = (centre[0] + ahead * c - side * s) % 1400.0
+        y = (centre[1] + ahead * s + side * c) % 700.0
+        return self._eaten(self._sea([(x, y, 0.0, 0.0)],
+                                     [(*centre, speed * c, speed * s)], reach)) == [0]
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_default_and_invalid_values(self):
+        """Off by default; unusable values raise an error."""
+        self.assertEqual(SimConfig().sailfish_capture_side_reach, 0.0)
+        for good in (0, 12, 12.0, 10_000.0):
+            self.assertEqual(
+                SimConfig(sailfish_capture_side_reach=good).sailfish_capture_side_reach, good)
+        for bad, error in ((-1.0, ValueError), (10_001.0, ValueError), (math.nan, ValueError),
+                           (math.inf, ValueError), ("12", TypeError), (True, TypeError),
+                           (None, TypeError)):
+            with self.subTest(value=bad), self.assertRaises(error):
+                SimConfig(sailfish_capture_side_reach=bad)
+
+    def test_saved_settings(self):
+        """Files without the field, with a valid and with invalid values load.
+
+        Uses a temporary file, never the real boids_overrides.json.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, reach in (({"sailfish_eat_radius": 30.0}, 0.0),
+                                     ({"sailfish_capture_side_reach": 12}, 12.0),
+                                     ({"sailfish_capture_side_reach": -3.0}, 0.0),
+                                     ({"sailfish_capture_side_reach": "wide"}, 0.0)):
+                    with self.subTest(saved=saved):
+                        path.write_text(json.dumps(saved))
+                        cfg = SimConfig(**config_io.load_overrides())
+                        self.assertEqual(cfg.sailfish_capture_side_reach, reach)
+                config_io.save_config(SimConfig(sailfish_capture_side_reach=12.0))
+                self.assertEqual(config_io.load_overrides()["sailfish_capture_side_reach"], 12.0)
+
+    def test_menu_row(self):
+        """One explained menu row that can switch the rule off."""
+        import config.config_menu as menu
+        rows = [r for r in menu._ROWS
+                if getattr(r, "field", None) == "sailfish_capture_side_reach"]
+        self.assertEqual(len(rows), 1)
+        self.assertLessEqual(len(rows[0].label), 16)
+        self.assertEqual((rows[0].min_val, rows[0].max_val), (0.0, 80.0))
+        self.assertIn("At 0 any sardine", menu._help_text(rows[0]))
+
+    def test_live_change(self):
+        """The setting acts at once in a running simulation, both ways."""
+        import dataclasses
+        sim = self._sea([(700.0, 370.0, 0.0, 0.0)])
+        self.assertEqual(self._eaten(sim, 3), [])
+        sim.apply_config(dataclasses.replace(sim.config, sailfish_capture_side_reach=0.0))
+        sim.sardines[0].position[:] = 700.0, 370.0
+        self.assertEqual(self._eaten(sim), [0])
+
+    # ── The region ────────────────────────────────────────────────────
+
+    def test_region_and_its_limits(self):
+        """Within 25 px, ahead, at most 12 px to the side; both sides alike."""
+        inside = ((10, 0), (25, 0), (0.001, 0), (10, 12), (21.9, 12), (0.001, 12), (24.9, 2))
+        outside = ((25.001, 0), (30, 0), (22, 12),                        # too far
+                   (10, 12.001), (10, 18), (1, 24.9), (20, 15),            # too far to the side
+                   (0, 5), (0, 12), (0, 0), (-0.001, 3), (-10, 0), (-24, 5))   # not ahead
+        for points, want in ((inside, True), (outside, False)):
+            for ahead, side in points:
+                for sign in (1, -1):
+                    with self.subTest(ahead=ahead, side=sign * side):
+                        self.assertIs(self._at(ahead, sign * side), want)
+
+    def test_off_takes_any_direction(self):
+        """At 0, the circle of 25 px decides alone, and the new code is not used."""
+        import unittest.mock
+        with unittest.mock.patch("sim.simulation.nearest_ahead", side_effect=AssertionError):
+            for ahead, side in ((10, 0), (25, 0), (0, 25), (-25, 0), (5, 20), (0, 0)):
+                with self.subTest(ahead=ahead, side=side):
+                    self.assertTrue(self._at(ahead, side, reach=0.0))
+            self.assertFalse(self._at(25.001, 0, reach=0.0))
+
+    def test_any_course_and_any_place(self):
+        """Random courses, places, and reaches against a second version of the rule.
+
+        The second version works with complex numbers.  A third of the places are near the
+        world edge or a corner, with the sardine on the other side.
+        """
+        rng = np.random.default_rng(3)
+        counts = [0, 0]
+        for k in range(1500):
+            heading, reach = rng.uniform(0, 360), rng.choice([4.0, 12.0, 20.0])
+            rel = complex(*rng.uniform(-27, 27, 2))
+            if min(abs(abs(rel) - 25), abs(rel.real), abs(abs(rel.imag) - reach)) < 1e-6:
+                continue
+            centre = (rng.uniform(0, 1400), rng.uniform(0, 700))
+            if k % 3 == 0:
+                centre = (rng.choice([3.0, 1397.0]), rng.choice([2.0, 350.0, 698.0]))
+            want = bool(abs(rel) < 25 and rel.real > 0 and abs(rel.imag) < reach)
+            counts[want] += 1
+            with self.subTest(heading=heading, rel=rel, reach=reach, centre=centre):
+                self.assertIs(self._at(rel.real, rel.imag, heading, reach, centre), want)
+        self.assertGreater(min(counts), 200)
+
+    # ── Course of the fish ────────────────────────────────────────────
+
+    def test_course_is_the_motion_after_the_step(self):
+        """The velocity at the end of the step counts, not the one at its start."""
+        for turned, eaten in (((0.0, 100.0), [1]), ((100.0, 0.0), [0])):
+            sim = self._sea([(715.0, 350.0, 0.0, 0.0), (700.0, 365.0, 0.0, 0.0)])
+            fish = sim.sailfish[0]
+
+            def turn(dt, fish=fish, v=turned):
+                fish.velocity[:] = v
+            fish.update = turn
+            with self.subTest(velocity=turned):
+                self.assertEqual(self._eaten(sim), eaten)
+
+    def test_wanted_direction_does_not_count(self):
+        """A fish that steers towards a target beside it does not eat it."""
+        sim = self._sea([(703.0, 370.0, 0.0, 0.0)], [(700.0, 350.0, 250.0, 0.0)], still=False,
+                        state="target_lock")
+        fish, target = sim.sailfish[0], sim.sardines[0]
+        fish._target_sardine, fish._target_lock_timer = target, 4.0
+        self.assertEqual(self._eaten(sim), [])
+        self.assertIs(fish._target_sardine, target)
+        self.assertGreater(fish.velocity[1], 0.0)                         # it did turn to it
+        self.assertLess(math.hypot(*(target.position - fish.position)), 25.0)
+
+    def test_without_a_course_nothing_is_ahead(self):
+        """A standing fish eats nothing; the direction it is drawn in does not count."""
+        for speed, want in ((0.0, False), (0.99, False), (1.01, True), (80.0, True),
+                            (math.nan, False)):
+            with self.subTest(speed=speed):
+                self.assertIs(self._eaten(self._sea(
+                    [(710.0, 350.0, 0.0, 0.0)], [(700.0, 350.0, speed, 0.0)])) == [0], want)
+        sim = self._sea([(710.0, 350.0, 0.0, 0.0)], [(700.0, 350.0, 0.0, 0.0)])
+        self.assertEqual(tuple(sim.sailfish[0].heading), (1.0, 0.0))
+
+    def test_passing_at_full_speed(self):
+        """At the highest closing speed no step jumps over the region.
+
+        Fish 512 px/s, sardine 150 px/s towards it: 11 px per step.  Every phase of the
+        step is tried.  A sardine 8 px to the side is eaten, one 18 px to the side is not.
+        """
+        for side, want in ((0.0, [0]), (8.0, [0]), (11.9, [0]), (18.0, [])):
+            for start in np.arange(60.0, 72.0, 0.5):
+                sim = self._sea([(700.0 + start, 350.0 + side, -150.0, 0.0)],
+                                [(700.0, 350.0, 512.0, 0.0)])
+                fish, prey = sim.sailfish[0], sim.sardines[0]
+
+                def swim(dt, fish=fish):
+                    fish.position += fish.velocity * dt
+                fish.update = swim
+                gone = []
+                for _ in range(12):
+                    gone += self._eaten(sim)
+                    prey.position[1], prey.velocity[:] = 350.0 + side, (-150.0, 0.0)
+                with self.subTest(side=side, start=start):
+                    self.assertEqual(gone, want)
+
+    # ── Which sardine ─────────────────────────────────────────────────
+
+    def test_the_target_is_not_preferred(self):
+        """Another sardine in the region is eaten, also while the target is elsewhere."""
+        for target_at in ((760.0, 350.0), (700.0, 365.0), (720.0, 350.0)):
+            sim = self._sea([(*target_at, 0.0, 0.0), (712.0, 356.0, 0.0, 0.0)],
+                            state="target_lock")
+            sim.sailfish[0]._target_sardine = sim.sardines[0]
+            with self.subTest(target_at=target_at):
+                self.assertEqual(self._eaten(sim), [1])
+
+    def test_nearest_in_the_region(self):
+        """Nearer sardines outside the region do not protect one inside it."""
+        beside, behind = (700.0, 365.0), (690.0, 350.0)                   # 15 and 10 px away
+        near, far = (712.0, 350.0), (718.0, 345.0)                        # 12 and 18.7 px
+        for order in ((beside, behind, near, far), (far, near, behind, beside),
+                      (near, beside, far, behind)):
+            sim = self._sea([(*p, 0.0, 0.0) for p in order])
+            with self.subTest(order=order):
+                self.assertEqual(self._eaten(sim), [order.index(near)])
+        sim = self._sea([(*p, 0.0, 0.0) for p in (beside, behind, far)])
+        self.assertEqual(self._eaten(sim), [2])
+        self.assertEqual(len(sim.sardines), 2)
+
+    def test_several_sailfish(self):
+        """One owner per sardine, in list order; the loser does not search again."""
+        left, right = (690.0, 350.0, 100.0, 0.0), (710.0, 350.0, -100.0, 0.0)
+        for pair in ((left, right), (right, left)):
+            sim = self._sea([(700.0, 352.0, 0.0, 0.0), (700.0, 360.0, 0.0, 0.0)], pair,
+                            sailfish_capture_handling_time=0.5)
+            self.assertEqual(self._eaten(sim), [0])
+            self.assertEqual([f.food_counter for f in sim.sailfish], [1.0, 0.0])
+            self.assertEqual([f.energy.acquired for f in sim.sailfish], [20.0, 0.0])
+            self.assertEqual([f._handling_timer for f in sim.sailfish], [0.5, 0.0])
+            self.assertEqual((sim.stats_sardines_eaten, sim.stats_contested_captures), (1, 1))
+        # Without unique ownership both count it, but it still feeds only one reserve.
+        sim = self._sea([(700.0, 352.0, 0.0, 0.0)], (left, right),
+                        sailfish_unique_capture_ownership=False)
+        self.assertEqual(self._eaten(sim), [0])
+        self.assertEqual([f.food_counter for f in sim.sailfish], [1.0, 1.0])
+        self.assertEqual([f.energy.acquired for f in sim.sailfish], [20.0, 0.0])
+        # A fish that has the sardine beside it makes no claim.
+        sim = self._sea([(700.0, 352.0, 0.0, 0.0)], [(700.0, 335.0, 100.0, 0.0), left])
+        self.assertEqual(self._eaten(sim), [0])
+        self.assertEqual([f.food_counter for f in sim.sailfish], [0.0, 1.0])
+        self.assertEqual(sim.stats_contested_captures, 0)
+        # Each its own sardine, in the same step.
+        sim = self._sea([(700.0, 345.0, 0.0, 0.0), (700.0, 355.0, 0.0, 0.0)],
+                        [(690.0, 345.0, 100.0, 0.0), (710.0, 355.0, -100.0, 0.0)])
+        self.assertEqual(self._eaten(sim), [0, 1])
+        self.assertEqual([f.food_counter for f in sim.sailfish], [1.0, 1.0])
+
+    # ── What stays as it is ───────────────────────────────────────────
+
+    def test_same_permission_to_eat(self):
+        """State and handling time decide as before whether a fish may eat at all."""
+        for state in (*self.STATES, "patrol", "recover"):
+            sim = self._sea([(710.0, 350.0, 0.0, 0.0)], state=state)
+            with self.subTest(state=state):
+                self.assertEqual(self._eaten(sim), [0] if state in self.STATES else [])
+        sim = self._sea([(710.0, 350.0, 0.0, 0.0), (712.0, 350.0, 0.0, 0.0)],
+                        sailfish_capture_handling_time=0.1)
+        sim.sardines[1].update = lambda dt: None
+        steps = []
+        for k in range(1, 9):
+            for s in sim.sardines:
+                s.position[:] = 710.0 + 2 * (len(steps) > 0), 350.0
+            steps += [k] * len(self._eaten(sim))
+        self.assertEqual(steps, [1, 7])                                   # 0.1 s = 6 steps
+
+    def test_a_missed_sardine_costs_nothing_extra(self):
+        """Without a catch: the same energy, food, and timers as in an empty sea, with the
+        rule and without it."""
+        rows = []
+        beside, gone = [(700.0, 365.0, 0.0, 0.0)], [(900.0, 600.0, 0.0, 0.0)]
+        for prey, reach in ((beside, 12.0), (gone, 12.0), (gone, 0.0)):
+            sim = self._sea(prey, reach=reach, sailfish_capture_handling_time=0.5)
+            self.assertEqual(self._eaten(sim, 5), [])
+            f = sim.sailfish[0]
+            rows.append((*(getattr(f.energy, k) for k in f.energy.__slots__), f.food_counter,
+                         f._handling_timer, f._burst_timer, f._burst_cooldown_timer, f.state,
+                         sim.stats_sardines_eaten, sim.stats_contested_captures))
+        self.assertEqual(rows[0], rows[1])
+        self.assertEqual(rows[1], rows[2])
+
+    def test_movement_is_unchanged_until_a_catch_differs(self):
+        """With and without the rule all animals move alike up to the first step in which
+        different sardines are eaten, and in that step too, because eating comes last."""
+        run = TestSailfishCaptureHandling()._school_run
+        common = dict(sailfish_capture_handling_time=0.5, num_sardines=80, num_sailfish=3)
+        off = run(160, **common)
+        on = run(160, sailfish_capture_side_reach=12.0, **common)
+        split = next(k for k in range(160) if off[k][1] != on[k][1])
+        self.assertGreater(sum(on[split][1]), 0)        # catches before and after it
+        self.assertEqual(off[:split], on[:split])
+        sailfish_bytes = 3 * 4 * 8                      # fish x values x bytes
+        self.assertEqual(off[split][0][:sailfish_bytes], on[split][0][:sailfish_bytes])
+        self.assertLess(sum(on[split][1]), sum(off[split][1]))
+        self.assertEqual(sum(on[-1][1]), on[-1][3])     # every sardine credited once
+
+
+# =============================================================================
 # Sleep prevention (utils/sleep_prevention.py)
 # =============================================================================
 

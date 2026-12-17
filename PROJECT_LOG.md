@@ -17,6 +17,22 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-17: Optional capture only in front of the sailfish.
+  Why: a sailfish ate any sardine within `sailfish_eat_radius`, also beside and behind it. That undid much of a sideways dodge. Off by default, so default behavior is unchanged.
+  What changed:
+
+  1. **The rule** — [sim/capture.py](sim/capture.py): with `sailfish_capture_side_reach` above 0 (pixels; 12 under test), a sardine within `sailfish_eat_radius` must also be ahead of the sailfish and at most this far to the side of its course. The nearest sardine that qualifies is eaten; it need not be the target. The course is the direction of the actual velocity, in which the fish is also drawn. A fish slower than 1 px/s has no course and eats nothing.
+  2. **One place** — the eating pass in [sim/simulation.py](sim/simulation.py). At 0 the original search runs.
+  3. **Setting** — [config/config.py](config/config.py), [config/config_io.py](config/config_io.py). Bad values raise an error; in a saved file they fall back to the default.
+  4. **Menu** — [config/config_menu.py](config/config_menu.py): row "Side reach" below "Sailfish eat r".
+  5. **Tests** — [tests/tests.py](tests/tests.py): `TestCaptureInFront` (17 tests).
+
+  Not changed: who may eat and when, handling time, ownership, energy, steering, target choice, bursts, and sardines. A sailfish still aims as if 25 px in any direction were enough.
+  Not a model of a strike: no duration, chance, injury, or extra cost. The 12 px are an assumption.
+  Verified: 37 of 37 planted faults found; at 0, step by step identical to commit d52216c in 6 cases (CPU and GPU). One look per step misses about 4% of the passes through the region, all at its edge.
+  Known effects at 12 px (16 worlds of 150 s, one or eight sailfish): about 40% of the passes within 25 px end without a catch, catches per hungry minute fall by about a third (eight) to more than half (one), and the energy cost that cannot be paid rises to 26% (eight) and 77% (one).
+  One technical check raised a flag: in one of the 16 worlds a sardine's velocity was 0.41 px/s off the recalculated flight (limit 0.12). Harmless and not caused by this change: while turning, the sardine was slower than its minimum speed, and lifting it to 50 px/s enlarged the normal random part of its steering eightfold. The limit of the check was too strict for this case.
+
 - 2026-12-17: Optional escape angle of sardines.
   Why: a sardine always fled straight away from a sailfish, so a faster fish on the same course simply caught up with it. Real sardines usually turn aside. Off by default, so default behavior is unchanged.
   What changed:
@@ -665,6 +681,7 @@ Workspace layout (current):
 - [sim/sardine.py](sim/sardine.py), [sim/sailfish.py](sim/sailfish.py), [sim/algae.py](sim/algae.py): entity behavior.
 - [sim/energy.py](sim/energy.py): energy account of one sailfish, and what a step costs.
 - [sim/swimming.py](sim/swimming.py): how the speed of a sailfish follows the speed it wants.
+- [sim/capture.py](sim/capture.py): which sardine a sailfish can eat when it must be in front of it.
 - [sim/threat.py](sim/threat.py): how near a sailfish must come before a sardine notices it, and which way the sardine flees.
 - [sim/spatial_hash.py](sim/spatial_hash.py): neighbor partitioning.
 - [rendering/renderer.py](rendering/renderer.py): batch rendering, HUD, graph, sardine color pipeline.
@@ -708,6 +725,7 @@ Sailfish:
 - Swimming with momentum (`sailfish_glide_length`, default 0 = off; [sim/swimming.py](sim/swimming.py)): the limits of state, handling, and being sated set the wanted speed; drag, braking, and limited strength set the actual one. `sailfish_effort_cost_enabled` (default off) then charges effort instead of speed.
 - Energy reserve (always on; [sim/energy.py](sim/energy.py)): swimming drains a reserve, captures fill it. It is the only hunger mechanism of sailfish. A fish is sated from reaching `sailfish_energy_sated_above` until it falls to `sailfish_energy_hungry_below`. With `sailfish_sated_speed_mult` below 1.0 (default 1.0 = off) a sated fish swims slower, as with Handling speed. A sated fish still eats what it reaches. No fish knows another fish's reserve.
 - Starvation (`sailfish_starvation_enabled`, default on): a sailfish dies when its reserve cannot pay for the step and no meal in that step covers the rest. Births count captures (`sailfish_eat_threshold`) and do not touch the reserve.
+- Capture in front (`sailfish_capture_side_reach`, default 0 = off): a sardine within eating range must also be ahead of the fish and at most this many pixels to the side of its course ([sim/capture.py](sim/capture.py)).
 - Capture ownership (`sailfish_unique_capture_ownership`, default off): when on, or when a handling time is set, a sardine reached by two sailfish in one step feeds only the first in update order. When off, both are credited (original rule).
 - Cooperative herding: each frame `simulation.py` detects dense sardine clusters (`_detect_baitballs`) and pushes `_BaitballInfo` to each sailfish. Sailfish in ORBIT_BAITBALL use stable slot assignment + orbit rotation to maintain distributed pressure.
 - HUD shows per-state counts `[P# T# O# L# B# X# R#]` and baitball/orbit/strike debug counters at 4 Hz.

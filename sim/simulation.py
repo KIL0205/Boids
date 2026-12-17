@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from config.config import SimConfig
+from sim.capture import nearest_ahead
 from sim.energy import effort_cost
 from sim.spatial_hash import SpatialHash
 from sim.threat import notice_r2_pairs, turn_escape_pairs
@@ -711,6 +712,10 @@ class Simulation:
         # Capture ownership: sailfish are served in list order.  The original
         # rule also credits later sailfish that reach an already taken sardine.
         # Unique ownership denies them before any side effect is applied.
+        #
+        # Capture in front only (sailfish_capture_side_reach > 0): of the sardines
+        # within eat_radius, only those in a lane ahead of the fish can be eaten,
+        # and the nearest of these is (sim/capture.py).  Nothing else changes.
         _EATING_STATES: frozenset[str] = frozenset({
             "track_school",
             "orbit_baitball",
@@ -720,6 +725,7 @@ class Simulation:
         })
         if self.sailfish and self.sardines:
             eat_r = self.config.sailfish_eat_radius
+            side_reach = self.config.sailfish_capture_side_reach
             handling_time = self.config.sailfish_capture_handling_time
             unique_ownership = (
                 self.config.sailfish_unique_capture_ownership or handling_time > 0.0
@@ -733,7 +739,12 @@ class Simulation:
                 if sf._handling_timer > 0.0:
                     self.stats_eat_blocked_by_handling += 1
                     continue
-                prey = self._grid.query_first(sf, eat_r)  # one kill per sailfish per tick
+                # One kill per sailfish per tick.
+                if side_reach > 0.0:
+                    prey = nearest_ahead(sf, self._grid.query(sf, eat_r), side_reach,
+                                         self._grid.world_width, self._grid.world_height)
+                else:
+                    prey = self._grid.query_first(sf, eat_r)
                 if prey is not None:
                     if prey in to_remove:
                         self.stats_contested_captures += 1

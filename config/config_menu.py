@@ -326,6 +326,10 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     _MenuItem("Sardine max",     "sardine_max_count",       100.0, 200.0,   0.0, 10000.0),
     # Sailfish
     _MenuItem("Sailfish eat r",  "sailfish_eat_radius",      1.0,   5.0,  10.0,   80.0),
+    _MenuItem("Side reach",      "sailfish_capture_side_reach", 1.0, 5.0,   0.0,   80.0,
+              help_text="Sailfish eat only sardines in front of them, at most this "
+                        "many pixels to the side of their course. Experimental; "
+                        "12 is under test. At 0 any sardine within eat r counts."),
     _MenuItem("Capture handling", "sailfish_capture_handling_time", 0.05, 0.5, 0.0, 5.0,
               decimals=2,
               help_text="Capture handling time (s): after a successful capture, "
