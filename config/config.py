@@ -201,6 +201,25 @@ def validate_capture_side_reach(reach: float) -> None:
             f"sailfish_capture_side_reach must be from 0 to 10000, got {reach!r}")
 
 
+def validate_pursuit_turn_gain(gain: float) -> None:
+    """Check a value for ``SimConfig.sailfish_pursuit_turn_gain``.
+
+    Args:
+        gain: Proposed factor for the course error; 1 switches the mechanism off.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *gain* is not a real number, or is a bool.
+        ValueError: If *gain* is not from 1 to 10, or is NaN.
+    """
+    if isinstance(gain, bool) or not isinstance(gain, numbers.Real):
+        raise TypeError(f"sailfish_pursuit_turn_gain must be a number, got {gain!r}")
+    if not 1.0 <= gain <= 10.0:                                          # rejects NaN too
+        raise ValueError(f"sailfish_pursuit_turn_gain must be from 1 to 10, got {gain!r}")
+
+
 def validate_escape_angle(angle: float) -> None:
     """Check a value for ``SimConfig.sardine_escape_angle``.
 
@@ -608,6 +627,18 @@ class SimConfig:
     # conservative enough to handle most evasive maneuvers while still
     # leading the target.
     sailfish_prediction_time: float = 0.25
+
+    # Course correction in TARGET_LOCK and BURST_ATTACK.  1 = off: the fish steers
+    # towards the predicted point itself (original rule), and corrects a small
+    # course error with only a small part of its strength.  Above 1, it steers as if
+    # the error were this many times as large, up to 90 degrees; from 90 degrees on
+    # nothing changes.  So it uses its full strength at smaller errors (at 3, from
+    # about 10 instead of 29 degrees).  The greatest steering force, the top speed,
+    # and the tightest turn stay the same (sim/sailfish.py, sharpen_turn).
+    # A sated fish that still follows a sardine steers as with 1.
+    # Experimental: 3 is the value under test.  It was chosen for the simulation and
+    # not measured on sailfish.  Must be from 1 to 10.  Takes effect at once.
+    sailfish_pursuit_turn_gain: float = 1.0
 
     # Force weight on the individual-target predictive pursuit steer.
     # Slightly higher than weight_pursuit so close-in chasing is more
@@ -1789,7 +1820,8 @@ class SimConfig:
                 infinite, or NaN, if ``sailfish_handling_speed_mult`` is not
                 above 0 and at most 1, if ``sailfish_capture_side_reach`` or
                 ``sailfish_glide_length`` is not between 0 and 10,000, if
-                ``sailfish_target_reach_weight`` is not between 0 and 5, if a
+                ``sailfish_target_reach_weight`` is not between 0 and 5, if
+                ``sailfish_pursuit_turn_gain`` is not between 1 and 10, if a
                 target-switching setting is out of range,
                 if ``sardine_threat_rule`` is unknown, if
                 ``radius_flee_near`` is not between 0 and 10,000, if
@@ -1806,6 +1838,7 @@ class SimConfig:
             raise TypeError("sailfish_effort_cost_enabled must be a bool, "
                             f"got {self.sailfish_effort_cost_enabled!r}")
         validate_target_reach_weight(self.sailfish_target_reach_weight)
+        validate_pursuit_turn_gain(self.sailfish_pursuit_turn_gain)
         for name in TARGET_SWITCH_RANGES:
             validate_target_switch_setting(name, getattr(self, name))
         validate_threat_rule(self.sardine_threat_rule)

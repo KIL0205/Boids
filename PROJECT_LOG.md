@@ -17,6 +17,24 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-17: Optional faster course correction of hunting sailfish.
+  Why: a sailfish corrected small course errors with only part of its strength and was rarely lined up when its target came close. Off by default, so default behavior is unchanged.
+  What changed:
+
+  1. **The rule** — `sharpen_turn()` in [sim/sailfish.py](sim/sailfish.py): with `sailfish_pursuit_turn_gain` K above 1 (3 under test), the direction to the predicted place of the target is turned away from the present course, so that the course error becomes K times as large, at most 90 degrees. Errors of 90 degrees or more stay as they are. The steering then works as before, with the same greatest strength.
+  2. **One place** — the pursuit of the target in TARGET_LOCK and BURST_ATTACK, also while the fish handles a catch. Not while sated, not in other states. Separation, schooling, swimming, energy, target choice, eating, and sardines are unchanged.
+  3. **Setting** — [config/config.py](config/config.py), [config/config_io.py](config/config_io.py): 1 to 10, default 1. Bad values raise an error; in a saved file they fall back to the default.
+  4. **Menu** — [config/config_menu.py](config/config_menu.py): row "Turn gain" below "Predict time".
+  5. **Tests** — [tests/tests.py](tests/tests.py): `TestPursuitTurnGain` (23 tests).
+
+  Not a stronger turn: full turning strength is reached at an error of about 10 instead of 29 degrees. Above about 24 degrees the fish pushes up to a quarter less to the side than before and brakes more.
+  The value 3 is an engineering choice, not measured in sailfish.
+  Known effects at 3 (32 worlds of 150 s, one or eight sailfish, against 1): the course error when the target comes within 60 px falls from 28-30 to 9-11 degrees, chosen sardines caught per hungry minute rise from 0.1 to 13.4 (one) and from 2.2 to 13.5 (eight), and no energy cost stays unpaid. Fish are full much of the time, so eight fish together eat less than before. The lead of eight fish over one shrinks.
+  Warning limits set before the worlds and exceeded: only 72% (one) and 80% (eight) of encounters within 60 px are survived (at least 85% wanted; 98% and 95% without the change); 33% of hungry catches with eight fish overtake the sardine from behind without a burst (at most 25% wanted; 27% without the change); hunting fish are 10.5% (one) and 10.3% (eight) slower (at most 10% wanted). So 3 is an experimental option, not a default or reference value.
+  Behind a fleeing sardine the fish swims straight at it. The sardine's escape side then changes about twice a second, at offsets below 2 px, and the fish follows with small swings that do not grow. Recalculated with sardines that keep their side, the fish catches more, not less.
+  One fixed scene missed its written expectation by one step: where fish and sardine can just meet, 3 catches after 0.600 instead of 0.583 s, because the fish brakes a little while it turns. It was expected to be at least as fast.
+  Verified: 499/499 tests. At 1, step by step identical to commit 2cdfdec in 6 cases (CPU and GPU); 32 of 32 planted faults found; row checked in the real window.
+
 - 2026-12-17: Optional capture only in front of the sailfish.
   Why: a sailfish ate any sardine within `sailfish_eat_radius`, also beside and behind it. That undid much of a sideways dodge. Off by default, so default behavior is unchanged.
   What changed:
@@ -716,6 +734,7 @@ Sailfish:
 - ORBIT_BAITBALL: each sailfish accumulates its own orbit angle at its own speed and direction (per-fish `_orbit_speed_mult`, `_orbit_dir`, `_orbit_radius_mult` set at spawn), so fish naturally spread out around the perimeter instead of rotating together in a conga line. Stable per-fish lateralization (`attack_side` ±1, `lateralization_bias`) biases edge-target selection toward a preferred flank. Inward pressure tapers to zero inside the falloff radius and is capped per-frame. Drift damping counteracts detected baitball movement. Inter-sailfish spacing force breaks conga-line following. Deliberate strikes are patience/cooldown gated AND limited by `sailfish_max_simultaneous_baitball_strikes` and per-fish `_individual_strike_cooldown`.
 - TARGET_LOCK: stable single-target lock with predictive interception (`prediction_time` cap). Near active baitballs, lock is suppressed unless the target is on the outer edge.
 - Quick-reach preference (`sailfish_target_reach_weight`, default 0 = off): adds to a sardine's target score the sooner this fish could have it within eating range, given both velocities. Counts only while the fish may eat and no baitball is tracked. It reads no other sailfish.
+- Faster course correction (`sailfish_pursuit_turn_gain`, default 1 = off): during TARGET_LOCK and BURST_ATTACK a fish that is not sated steers as if its course error to the target were this many times as large, at most 90 degrees. Its greatest strength stays the same.
 - Change of target (`sailfish_target_switch_gain`, default 0 = off): during TARGET_LOCK a hungry fish looks every `sailfish_target_check_interval` (0.5 s) and changes to the sardine with the shortest reach time if that is shorter by at least this many seconds. Not while handling or sated, in a burst or recovery, or near a baitball.
 - BURST_ATTACK: same interception at burst speed/force multipliers. Transitions to RECOVER when burst timer expires.
 - BAITBALL_STRIKE: high-speed center pass-through across baitball. Used as one deliberate strike mode after orbit patience.

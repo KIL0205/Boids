@@ -52,7 +52,8 @@ RECOVER         Short rest after a burst/strike during which high-speed
 
 Behavioural forces (preserved and extended)
 -------------------------------------------
-* Predictive interception toward locked individual sardine.
+* Predictive interception toward locked individual sardine, optionally with a
+  faster course correction (``sailfish_pursuit_turn_gain``).
 * School COM steer when no individual target is held.
 * School-pressure tangential orbit when school density is high.
 * Cooperative herding slots around dense baitballs.
@@ -94,6 +95,9 @@ _REACH_MOMENTS: np.ndarray = np.arange(0.0, _REACH_HORIZON + 0.5 * _REACH_STEP, 
 # Tolerance (seconds) for comparing two reach times with sailfish_target_switch_gain, so
 # that rounding cannot refuse a switch that gains exactly the required time.
 _SWITCH_GAIN_EPS: float = 1e-9
+
+# Largest course error that sharpen_turn() asks for (radians).
+_QUARTER_TURN: float = 0.5 * math.pi
 
 _DECISION_ISOLATED: str = "isolated_target"
 _DECISION_ORBIT: str = "baitball_orbit"
@@ -149,6 +153,33 @@ def _reach_times(
     late = first > 0                         # here before > 0 >= after
     times[late] = t[first[late]] - _REACH_STEP * after[late] / (after[late] - before[late])
     return times
+
+
+def sharpen_turn(
+    aim_x: float, aim_y: float, vx: float, vy: float, gain: float
+) -> tuple[float, float]:
+    """Turn the aim away from the present course, to correct a small error faster.
+
+    Steering towards an aim changes the course only in proportion to the angle
+    between the two.  The aim returned here lies *gain* times as far from the
+    course, at most 90 degrees.  It is used before the steering force is limited,
+    so the fish reaches its greatest force earlier but never exceeds it.
+
+    Args:
+        aim_x, aim_y: Wanted direction, of any length, in world axes.
+        vx, vy: Velocity of the fish in pixels/second; its direction is the course.
+        gain: ``sailfish_pursuit_turn_gain``, at least 1.
+
+    Returns:
+        The new aim, as long as the old one.  It is unchanged if the aim is on the
+        course or at least 90 degrees off it, or if the fish stands still.
+    """
+    error = math.atan2(vx * aim_y - vy * aim_x, vx * aim_x + vy * aim_y)
+    if abs(error) >= _QUARTER_TURN:
+        return aim_x, aim_y
+    extra = max(-_QUARTER_TURN, min(_QUARTER_TURN, gain * error)) - error
+    c, s = math.cos(extra), math.sin(extra)
+    return c * aim_x - s * aim_y, s * aim_x + c * aim_y
 
 
 @dataclass(frozen=True)
@@ -702,6 +733,11 @@ class Sailfish(Boid):
                 if dist > 1.0:
                     pdx = dx + tgt._gvx * pred_t
                     pdy = dy + tgt._gvy * pred_t
+                    # Optional: correct the course faster.  Not while sated.
+                    if cfg.sailfish_pursuit_turn_gain > 1.0 and not self.energy.sated:
+                        pdx, pdy = sharpen_turn(
+                            pdx, pdy, float(self.velocity[0]), float(self.velocity[1]),
+                            cfg.sailfish_pursuit_turn_gain)
                 else:
                     pdx, pdy = dx, dy
                 self._steer_apply_xy(pdx, pdy, cfg.weight_target_pursuit)

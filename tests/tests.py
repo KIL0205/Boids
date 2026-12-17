@@ -9480,6 +9480,400 @@ class TestCaptureInFront(_FleeingSardines):
         self.assertEqual(sum(on[-1][1]), on[-1][3])     # every sardine credited once
 
 
+class TestPursuitTurnGain(_FleeingSardines):
+    """Check how a sailfish turns to its target when ``sailfish_pursuit_turn_gain`` is above 1.
+
+    Top speed 250 px/s, steering limit 120 px/s^2 times weight 2, both doubled in a burst.
+    Unless a test says otherwise, one fish swims at (700, 350) with 227 px/s to the right and
+    its target rests, so that the aim is the target itself.
+    """
+
+    BUSY = 1e6      # seconds of burst cooldown: no burst begins
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _chase(self, gain, prey, fish=(700.0, 350.0, 227.0, 0.0), state="target_lock",
+               others=(), sated=False, **overrides):
+        """Place one hunting fish whose target is the first sardine.
+
+        Args:
+            gain: ``sailfish_pursuit_turn_gain``.
+            prey: Row (x, y, vx, vy), or a list of such rows.
+            fish: Row of the fish.
+            state: State of the fish; "burst_attack" comes with a running burst.
+            others: Rows of further sailfish, which do not hunt.
+            sated: True for a fish that is not hungry.
+        """
+        rows = prey if isinstance(prey, list) else [prey]
+        sim = self._world(self._cfg(**{
+            "sailfish_pursuit_turn_gain": gain, "sailfish_glide_length": 500.0,
+            "sailfish_min_speed": 80.0, "sailfish_max_speed": 250.0,
+            "sailfish_max_force": 120.0, "weight_target_pursuit": 2.0,
+            "sailfish_burst_speed_mult": 2.05, "sailfish_burst_force_mult": 2.0,
+            "sailfish_prediction_time": 0.25, "sailfish_eat_radius": 0.0,
+            "sailfish_target_drop_radius": 1e4, "sailfish_baitball_enabled": False,
+            **overrides}), rows, [fish, *others])
+        hunter = sim.sailfish[0]
+        hunter.state, hunter._target_sardine = state, sim.sardines[0]
+        hunter._target_lock_timer, hunter._burst_cooldown_timer = 1e6, self.BUSY
+        hunter._burst_timer = 1.0 if state == "burst_attack" else 0.0
+        hunter._recovery_timer = 1.0 if state == "recover" else 0.0
+        hunter.energy.sated = sated
+        return sim, hunter
+
+    def _step(self, sim, fish):
+        """Let *fish* alone take one step.
+
+        Returns:
+            (push, velocity): the sum of its steering forces before any limit on the sum,
+            and its velocity after the step.
+        """
+        pushes, think = [], type(fish)._compute_forces
+
+        def spy():
+            think(fish)
+            pushes.append(tuple(fish.acceleration))
+        fish._compute_forces = spy
+        self._fill(sim)
+        fish.update(self.DT)
+        del fish._compute_forces
+        self.assertEqual(len(pushes), 1)
+        return np.array(pushes[0]), fish.velocity.copy()
+
+    def _push(self, *args, **kwargs):
+        """Return the push of the first step; arguments as for _chase()."""
+        return self._step(*self._chase(*args, **kwargs))[0]
+
+    @staticmethod
+    def _at(angle, distance=200.0, centre=(700.0, 350.0)):
+        """Return a resting sardine *angle* degrees to the left of a course to the right."""
+        a = math.radians(angle)
+        return ((centre[0] + distance * math.cos(a)) % 1400.0,
+                (centre[1] + distance * math.sin(a)) % 700.0, 0.0, 0.0)
+
+    @staticmethod
+    def _expected(error, gain, speed=227.0, top=250.0, strength=120.0):
+        """Second version of the rule, with complex numbers; x is the course of the fish."""
+        asked = error if abs(error) >= 90 else max(-90.0, min(90.0, gain * error))
+        push = top * complex(math.cos(math.radians(asked)), math.sin(math.radians(asked))) - speed
+        push *= 2 * min(1.0, strength / abs(push))
+        return np.array([push.real, push.imag])
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_default_and_invalid_values(self):
+        """Off by default; unusable values raise an error."""
+        self.assertEqual(SimConfig().sailfish_pursuit_turn_gain, 1.0)
+        for good in (1, 3, 3.0, 10.0):
+            self.assertEqual(
+                SimConfig(sailfish_pursuit_turn_gain=good).sailfish_pursuit_turn_gain, good)
+        for bad, error in ((0.99, ValueError), (0.0, ValueError), (-3.0, ValueError),
+                           (10.01, ValueError), (math.nan, ValueError), (math.inf, ValueError),
+                           ("3", TypeError), (True, TypeError), (None, TypeError)):
+            with self.subTest(value=bad), self.assertRaises(error):
+                SimConfig(sailfish_pursuit_turn_gain=bad)
+
+    def test_saved_settings(self):
+        """Files without the field, with a valid and with invalid values load.
+
+        Uses a temporary file, never the real boids_overrides.json.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, gain in (({"sailfish_eat_radius": 30.0}, 1.0),
+                                    ({"sailfish_pursuit_turn_gain": 3}, 3.0),
+                                    ({"sailfish_pursuit_turn_gain": 0.0}, 1.0),
+                                    ({"sailfish_pursuit_turn_gain": "fast"}, 1.0)):
+                    with self.subTest(saved=saved):
+                        path.write_text(json.dumps(saved))
+                        cfg = SimConfig(**config_io.load_overrides())
+                        self.assertEqual(cfg.sailfish_pursuit_turn_gain, gain)
+                config_io.save_config(SimConfig(sailfish_pursuit_turn_gain=3.0))
+                self.assertEqual(config_io.load_overrides()["sailfish_pursuit_turn_gain"], 3.0)
+
+    def test_menu_row(self):
+        """One explained menu row that can switch the rule off."""
+        import config.config_menu as menu
+        rows = [r for r in menu._ROWS
+                if getattr(r, "field", None) == "sailfish_pursuit_turn_gain"]
+        self.assertEqual(len(rows), 1)
+        self.assertLessEqual(len(rows[0].label), 16)
+        self.assertEqual((rows[0].min_val, rows[0].max_val), (1.0, 10.0))
+        self.assertIn("1 = off", menu._help_text(rows[0]))
+
+    def test_live_change(self):
+        """The setting acts on the next step of a running simulation, both ways."""
+        import dataclasses
+        sim, fish = self._chase(1.0, self._at(5))
+        for gain in (1.0, 3.0, 1.0):
+            sim.apply_config(dataclasses.replace(sim.config, sailfish_pursuit_turn_gain=gain))
+            # Any change of settings releases the target, so it is set again.
+            fish.state, fish._target_sardine = "target_lock", sim.sardines[0]
+            fish._target_lock_timer = 1e6
+            fish.position[:], fish.velocity[:] = (700.0, 350.0), (227.0, 0.0)
+            with self.subTest(gain=gain):
+                np.testing.assert_allclose(self._step(sim, fish)[0], self._expected(5, gain),
+                                           atol=1e-9)
+
+    # ── The rule ──────────────────────────────────────────────────────
+
+    def test_aim(self):
+        """Random aims and courses: *gain* times the error, at most 90 degrees, same length."""
+        import cmath
+        from sim.sailfish import sharpen_turn
+        rng = np.random.default_rng(4)
+        seen = set()
+        for _ in range(3000):
+            aim = cmath.rect(rng.uniform(1, 400), rng.uniform(-math.pi, math.pi))
+            v = cmath.rect(rng.uniform(1, 512), rng.uniform(-math.pi, math.pi))
+            gain = float(rng.choice([1.0, 1.5, 3.0, 10.0]))
+            error = math.degrees(cmath.phase(aim / v))
+            new = complex(*sharpen_turn(aim.real, aim.imag, v.real, v.imag, gain))
+            want = error if abs(error) >= 90 else max(-90, min(90, gain * error))
+            seen.add((abs(error) >= 90, abs(gain * error) >= 90))
+            self.assertAlmostEqual(abs(new), abs(aim), places=9)
+            self.assertAlmostEqual(abs(cmath.phase(new / v / cmath.rect(1, math.radians(want)))),
+                                   0.0, places=9)
+        self.assertEqual(len(seen), 3)
+
+    def test_nothing_to_correct(self):
+        """On the course, 90 degrees and more off it, or without a course: the same aim."""
+        from sim.sailfish import sharpen_turn
+        for aim, v in (((50.0, 0.0), (227.0, 0.0)), ((0.0, 50.0), (227.0, 0.0)),
+                       ((-30.0, 10.0), (227.0, 0.0)), ((-30.0, 0.0), (227.0, 0.0)),
+                       ((30.0, 40.0), (0.0, 0.0)), ((30.0, 40.0), (-0.0, 0.0)),
+                       ((-30.0, -40.0), (-0.0, -0.0)), ((0.0, 0.0), (227.0, 0.0))):
+            with self.subTest(aim=aim, v=v):
+                self.assertEqual(sharpen_turn(*aim, *v, 3.0), aim)
+        x, y = sharpen_turn(30.0, 40.0, 1e-200, 0.0, 3.0)      # tiny, but a course
+        self.assertTrue(math.isfinite(x) and math.isfinite(y))
+
+    def test_push_against_second_version(self):
+        """The whole push of a fish, for errors of 0 to 180 degrees to both sides."""
+        for state, top, strength in (("target_lock", 250.0, 120.0),
+                                     ("burst_attack", 512.5, 240.0)):
+            for gain in (1.0, 3.0):
+                for error in (0, 1, 5, 9, 12, 29, 31, 45, 89, 91, 135, 179):
+                    for sign in (1, -1):
+                        with self.subTest(state=state, gain=gain, error=sign * error):
+                            np.testing.assert_allclose(
+                                self._push(gain, self._at(sign * error), state=state),
+                                self._expected(sign * error, gain, top=top, strength=strength),
+                                atol=1e-9)
+
+    def test_earlier_but_not_stronger(self):
+        """Small errors are corrected about 3 times as hard; the greatest push is the same.
+
+        From about 24 degrees on, gain 3 turns the push further back: less sideways, more
+        braking.  From 90 degrees on both push alike.
+        """
+        sides, sizes = {}, {}
+        for gain in (1.0, 3.0):
+            pushes = {e: self._push(gain, self._at(e)) for e in np.arange(0.5, 180, 0.5)}
+            sides[gain] = {e: p[1] for e, p in pushes.items()}
+            sizes[gain] = {e: math.hypot(*p) for e, p in pushes.items()}
+        for error in (0.5, 1.0, 5.0):
+            self.assertAlmostEqual(sides[3.0][error] / sides[1.0][error], 3.0, delta=0.05)
+        for error in np.arange(0.5, 23.0, 0.5):
+            self.assertGreater(sides[3.0][error], sides[1.0][error])
+        for error in np.arange(25.0, 89.5, 0.5):
+            self.assertLess(sides[3.0][error], sides[1.0][error])
+            self.assertGreater(sides[3.0][error], 177.0)
+        for error in np.arange(90.0, 180.0, 0.5):
+            self.assertEqual(sides[3.0][error], sides[1.0][error])
+        for gain, first in ((1.0, 29.0), (3.0, 10.0)):         # full strength from here on
+            full = [e for e, size in sizes[gain].items() if size > 240.0 - 1e-9]
+            self.assertEqual(min(full), first)
+            self.assertEqual(len(full), len([e for e in sizes[gain] if e >= first]))
+            self.assertLessEqual(max(sizes[gain].values()), 240.0 + 1e-9)
+
+    def test_left_and_right(self):
+        """A mirrored start gives the mirrored track."""
+        tracks = []
+        for sign in (1, -1):
+            sim, fish = self._chase(3.0, (900.0, 350.0 + sign * 60.0, 40.0, sign * 80.0))
+            track = []
+            for _ in range(120):
+                self._step(sim, fish)
+                track.append((*fish.position - 350.0, *fish.velocity))
+            tracks.append(np.array(track) * (1, sign, 1, sign))
+        np.testing.assert_allclose(tracks[0], tracks[1], atol=1e-8)
+
+    def test_straight_chase_is_the_same(self):
+        """With the target on the course, the track does not depend on the gain."""
+        ends = []
+        for gain in (1.0, 3.0):
+            sim, fish = self._chase(gain, (1000.0, 350.0, 100.0, 0.0), state="burst_attack")
+            for _ in range(30):
+                self._step(sim, fish)
+            ends.append((*fish.position, *fish.velocity))
+        self.assertEqual(*ends)
+
+    def test_across_the_edges(self):
+        """The same push with the target on the other side of an edge or a corner."""
+        for centre in ((700.0, 350.0), (1390.0, 350.0), (700.0, 695.0), (1390.0, 695.0)):
+            for error in (7, 40):
+                with self.subTest(centre=centre, error=error):
+                    np.testing.assert_allclose(
+                        self._push(3.0, self._at(error, centre=centre), (*centre, 227.0, 0.0)),
+                        self._expected(error, 3.0), atol=1e-9)
+
+    def test_prediction_is_unchanged(self):
+        """The error counts from the predicted place: at most 0.25 s ahead, also with 3."""
+        error = math.degrees(math.atan2(100.0 * 0.25, 200.0))
+        for gain in (1.0, 3.0):
+            np.testing.assert_allclose(self._push(gain, (900.0, 350.0, 0.0, 100.0)),
+                                       self._expected(error, gain), atol=1e-9)
+
+    def test_almost_at_the_target(self):
+        """Within 1 px of the target the fish steers as before."""
+        near = (700.6, 350.6, 0.0, 0.0)
+        self.assertEqual(self._push(3.0, near).tobytes(), self._push(1.0, near).tobytes())
+
+    # ── Limits of the body ────────────────────────────────────────────
+
+    def test_no_jump_in_motion(self):
+        """A sardine that jumps about at random cannot make the fish exceed its limits.
+
+        Per step the velocity changes by at most the greatest push plus drag, and at a given
+        speed the course turns no faster than that push allows, in a chase and in a burst.
+        """
+        for state, strongest in (("target_lock", 240.0), ("burst_attack", 480.0)):
+            rng, most = np.random.default_rng(6), 0.0
+            sim, fish = self._chase(3.0, self._at(0), state=state)
+            for _ in range(600):
+                sim.sardines[0].position[:] = rng.uniform((0, 0), (1400, 700))
+                sim.sardines[0].velocity[:] = rng.uniform(-150, 150, 2)
+                old = fish.velocity.copy()
+                push, new = self._step(sim, fish)
+                fish._burst_timer = float(state == "burst_attack")
+                s0, s1 = math.hypot(*old), math.hypot(*new)
+                self.assertLessEqual(math.hypot(*push), strongest + 1e-9)
+                drag = s0 - s0 / (1.0 + s0 * self.DT / 500.0)
+                self.assertLessEqual(math.hypot(*(new - old)), strongest * self.DT + drag + 1e-9)
+                turn = abs(math.atan2(old[0] * new[1] - old[1] * new[0], old @ new))
+                self.assertLessEqual(turn, math.asin(min(1.0, strongest * self.DT / s0)) + 1e-9)
+                self.assertLessEqual(s1, max(s0, fish.max_speed) + 1e-9)
+                most = max(most, math.hypot(*push))
+            self.assertAlmostEqual(most, strongest, places=6)
+
+    def test_sum_of_all_forces_keeps_its_limit(self):
+        """Pursuit and separation together move the fish no more than a full chase does."""
+        others = [(690.0, 360.0, 227.0, 0.0), (695.0, 365.0, 227.0, 0.0)]
+        for gain in (1.0, 3.0):
+            sim, fish = self._chase(gain, self._at(-20), others=others)
+            push, new = self._step(sim, fish)
+            with self.subTest(gain=gain):
+                self.assertGreater(math.hypot(*push), 300.0)
+                change = math.hypot(new[0] - 227.0, new[1])
+                # The swimming rule sets speed and direction one after the other,
+                # which makes the change up to 0.02 px/s larger, with every gain.
+                self.assertAlmostEqual(change, 240.0 * self.DT, delta=0.02)
+
+    def test_settles_without_swinging(self):
+        """Towards a resting far point the error fades without changing its side."""
+        for speed, error in ((227.0, 20.0), (80.0, 60.0), (250.0, -80.0)):
+            for dt in (1 / 60, 1 / 30):
+                sim, fish = self._chase(3.0, self._at(error, 340.0), (700.0, 350.0, speed, 0.0))
+                fish._dt, errors = dt, []
+                far = np.array([1e6 * math.cos(math.radians(error)),
+                                1e6 * math.sin(math.radians(error))])
+                self.DT, keep = dt, self.DT
+                try:
+                    for _ in range(round(2.0 / dt)):
+                        sim.sardines[0].position[:] = (
+                            fish.position + far * 340e-6) % (1400.0, 700.0)
+                        self._step(sim, fish)
+                        v = fish.velocity
+                        errors.append(math.degrees(math.atan2(
+                            v[0] * far[1] - v[1] * far[0], v @ far)) * math.copysign(1, error))
+                finally:
+                    self.DT = keep
+                with self.subTest(speed=speed, error=error, dt=dt):
+                    self.assertGreater(min(errors), -0.01)
+                    self.assertLess(errors[-1], 0.5)
+                    self.assertTrue(np.all(np.diff(errors) < 1e-9))
+
+    # ── Only the pursuit of a hungry fish ─────────────────────────────
+
+    def test_only_in_pursuit(self):
+        """Without a target the gain changes no force."""
+        prey = [(820.0, 400.0, 30.0, 10.0), (850.0, 380.0, 30.0, 10.0)]
+        for state in ("patrol", "track_school", "recover", "target_lock", "burst_attack"):
+            got = [self._push(gain, prey, state=state, others=[(740.0, 360.0, 100.0, 50.0)],
+                              sailfish_target_acquire_radius=1.0).tobytes()
+                   for gain in (1.0, 3.0)]
+            with self.subTest(state=state):
+                self.assertIs(got[0] == got[1], state not in ("target_lock", "burst_attack"))
+
+    def test_other_forces_are_not_multiplied(self):
+        """Near other fish the push changes by exactly as much as without them."""
+        others = [(720.0, 370.0, 200.0, 50.0), (690.0, 330.0, 250.0, 0.0)]
+        for state in ("target_lock", "burst_attack"):
+            alone, near = ([self._push(g, self._at(8), state=state, others=o, weight_noise=0.0)
+                            for g in (1.0, 3.0)] for o in ((), others))
+            with self.subTest(state=state):
+                self.assertGreater(np.abs(near[0] - alone[0]).max(), 1.0)
+                np.testing.assert_allclose(near[1] - near[0], alone[1] - alone[0], atol=1e-9)
+
+    def test_sated_fish(self):
+        """A sated fish that still follows a sardine steers as with gain 1."""
+        for state in ("target_lock", "burst_attack"):
+            got = [self._push(g, self._at(8), state=state, sated=s)
+                   for g, s in ((1.0, True), (3.0, True), (3.0, False))]
+            with self.subTest(state=state):
+                self.assertEqual(got[0].tobytes(), got[1].tobytes())
+                self.assertNotEqual(got[1].tobytes(), got[2].tobytes())
+
+    def test_while_handling_a_catch(self):
+        """Handling a catch does not stop the fish from lining up with its next target."""
+        sim, fish = self._chase(3.0, self._at(8), sailfish_capture_handling_time=0.5)
+        fish._handling_timer = 0.4
+        np.testing.assert_allclose(self._step(sim, fish)[0], self._expected(8, 3.0), atol=1e-9)
+
+    def test_burst_begins_at_the_same_distance(self):
+        """The gain does not change when a burst starts."""
+        for distance, state in ((95.0, "target_lock"), (85.0, "burst_attack")):
+            for gain in (1.0, 3.0):
+                sim, fish = self._chase(gain, self._at(5, distance),
+                                        sailfish_burst_trigger_radius=90.0)
+                fish._burst_cooldown_timer = 0.0
+                self._step(sim, fish)
+                with self.subTest(distance=distance, gain=gain):
+                    self.assertEqual(fish.state, state)
+
+    def test_states_and_energy_use_no_gain(self):
+        """One step with gain 1 or 3 leaves the same timers, state, target, and statistics."""
+        rows = []
+        for gain in (1.0, 3.0):
+            sim, fish = self._chase(gain, self._at(20))
+            sim.update(self.DT)
+            rows.append((fish.state, fish._target_sardine is sim.sardines[0],
+                         *(getattr(fish, k) for k in (
+                             "_target_lock_timer", "_burst_timer", "_burst_cooldown_timer",
+                             "_recovery_timer", "_handling_timer", "_target_check_timer")),
+                         sim.stats_sardines_eaten, fish.energy.sated))
+        self.assertEqual(*rows)
+
+    # ── Off ───────────────────────────────────────────────────────────
+
+    def test_off_does_not_use_the_new_code(self):
+        """With gain 1 the new function is never called, and a run equals the default one."""
+        import unittest.mock
+        run = TestSailfishCaptureHandling()._school_run
+        common = dict(num_sardines=80, num_sailfish=3)
+        with unittest.mock.patch("sim.sailfish.sharpen_turn", side_effect=AssertionError):
+            off = run(60, sailfish_pursuit_turn_gain=1.0, **common)
+            self.assertEqual(off, run(60, **common))
+        self.assertNotEqual(off, run(60, sailfish_pursuit_turn_gain=3.0, **common))
+
+
 # =============================================================================
 # Sleep prevention (utils/sleep_prevention.py)
 # =============================================================================

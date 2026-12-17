@@ -236,6 +236,10 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     _MenuItem("Pressure dens",   "sailfish_school_pressure_density_threshold", 1.0, 5.0, 1.0, 100.0),
     # State machine timing
     _MenuItem("Predict time",    "sailfish_prediction_time",       0.05, 0.1,  0.0,   2.0),
+    _MenuItem("Turn gain",       "sailfish_pursuit_turn_gain",     0.1,  0.5,  1.0,  10.0,
+              help_text="How fast a fish corrects its course to its target. It "
+                        "turns with full strength at smaller errors, not "
+                        "harder than before. 3 is under test. 1 = off."),
     _MenuItem("No-sar timeout",  "sailfish_no_sardines_timeout",   0.5,  2.0,  1.0,  30.0),
     # Baitball detection / cooperative herding
     _ToggleItem("Baitball detect", "sailfish_baitball_enabled"),
