@@ -108,6 +108,36 @@ def validate_target_reach_weight(weight: float) -> None:
         )
 
 
+# Allowed range of each target-switching setting: smallest value, whether it is itself
+# allowed, and largest value.  Reach times end at 4 s, so a larger gain cannot occur.
+TARGET_SWITCH_RANGES: dict[str, tuple[float, bool, float]] = {
+    "sailfish_target_switch_gain": (0.0, True, 4.0),
+    "sailfish_target_check_interval": (0.0, False, 60.0),
+}
+
+
+def validate_target_switch_setting(name: str, value: float) -> None:
+    """Check one target-switching setting of ``SimConfig``.
+
+    Args:
+        name: Field name, one of the keys of ``TARGET_SWITCH_RANGES``.
+        value: Proposed value in seconds.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *value* is not a real number, or is a bool.
+        ValueError: If *value* is NaN, infinite, or outside the field's range.
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(f"{name} must be a number, got {value!r}")
+    low, low_allowed, high = TARGET_SWITCH_RANGES[name]
+    if not (low < value <= high or (low_allowed and value == low)):      # rejects NaN too
+        raise ValueError(f"{name} must be {'>=' if low_allowed else '>'} {low:g} "
+                         f"and <= {high:g}, got {value!r}")
+
+
 # How a sardine judges a sailfish; meaning of each rule: sim/threat.py.
 SARDINE_THREAT_RULES: tuple[str, ...] = ("distance", "speed", "approach")
 
@@ -1119,6 +1149,28 @@ class SimConfig:
     # choice; like every live change, they also release the present targets.
     sailfish_target_reach_weight: float = 0.0
 
+    # Changing the target during a pursuit.  Without it a sailfish follows its target
+    # until it is caught, lost, or the lock time is up, whatever swims past.
+    # With a gain above 0, a hungry fish in TARGET_LOCK looks around again every
+    # sailfish_target_check_interval seconds and switches to the sardine with the
+    # shortest reach time, if that is at least this many seconds shorter than the
+    # reach time of the present target (reach time: see sailfish_target_reach_weight,
+    # which may be 0).  Only reach time decides, not the target score, and other
+    # sailfish are not considered.
+    # A switch gives the new target a full sailfish_target_lock_time, like every
+    # choice.  It touches no burst, cooldown, recovery, or handling timer.  There is
+    # no check during a burst, recovery, or handling, while sated, or near a baitball.
+    # 0.0 disables the mechanism and reproduces the original pursuits exactly.
+    # Must be >= 0 and <= 4 (checked in __post_init__).  Every positive value is
+    # exploratory; 1.0 s is the value under test.
+    sailfish_target_switch_gain: float = 0.0
+
+    # Seconds from choosing a target to the first check, and from check to check.  The
+    # time also runs while no check is allowed; the fish then looks as soon as it may.
+    # No effect while sailfish_target_switch_gain is 0.  Must be > 0 and <= 60.  Values
+    # below one simulation step mean a check in every step.
+    sailfish_target_check_interval: float = 0.5
+
     # Minimum score advantage required for baitball orbit/pressure to win
     # over isolated-target lock in query_hunting_target().
     sailfish_target_decision_margin: float = 0.18
@@ -1674,7 +1726,8 @@ class SimConfig:
                 infinite, or NaN, if ``sailfish_handling_speed_mult`` is not
                 above 0 and at most 1, if ``sailfish_glide_length`` is not
                 between 0 and 10,000, if ``sailfish_target_reach_weight`` is not
-                between 0 and 5, if ``sardine_threat_rule`` is unknown, if
+                between 0 and 5, if a target-switching setting is out of range,
+                if ``sardine_threat_rule`` is unknown, if
                 ``radius_flee_near`` is not between 0 and 10,000, if an energy
                 setting is out of range, or if the energy marks do not fit
                 together.
@@ -1687,6 +1740,8 @@ class SimConfig:
             raise TypeError("sailfish_effort_cost_enabled must be a bool, "
                             f"got {self.sailfish_effort_cost_enabled!r}")
         validate_target_reach_weight(self.sailfish_target_reach_weight)
+        for name in TARGET_SWITCH_RANGES:
+            validate_target_switch_setting(name, getattr(self, name))
         validate_threat_rule(self.sardine_threat_rule)
         validate_flee_near_radius(self.radius_flee_near)
         for name in ENERGY_RANGES:

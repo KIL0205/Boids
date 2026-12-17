@@ -17,6 +17,21 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-17: Optional change of target during a pursuit (rules-based sailfish).
+  Why: a sailfish followed its target until it was caught, lost, or 4 s had passed, even if another sardine swam right in front of it.
+  What changed:
+
+  1. **The rule** — `Sailfish._reconsider_target()` in [sim/sailfish.py](sim/sailfish.py): a hungry fish in TARGET_LOCK looks around every 0.5 s. If another living sardine within `sailfish_target_acquire_radius` has a reach time at least `sailfish_target_switch_gain` seconds shorter than the target, it takes the one with the shortest. The reach time is the one of the quick-reach preference, unchanged, and works with any `sailfish_target_reach_weight`, 0 included. Only reach time decides: no target score, nothing about other sailfish.
+  2. **Timing** — `_lock_target()` and [sim/simulation.py](sim/simulation.py): the waiting time starts with every choice and every look, and runs in every state. No look during a burst, recovery, or handling, while sated, or near a baitball; a fish whose wait is over looks as soon as it may.
+  3. **What a switch changes** — the target, a full `sailfish_target_lock_time`, and the waiting time. No burst, cooldown, recovery, or handling timer, no speed, no energy. If the new target is near enough and the cooldown is over, a burst may start in the same step, as after any choice.
+  4. **Two settings** — [config/config.py](config/config.py), [config/config_io.py](config/config_io.py): `sailfish_target_switch_gain` (seconds, 0 = off, at most 4; 1.0 under test) and `sailfish_target_check_interval` (0.5 s). Bad values raise an error; in a saved file they fall back to the default.
+  5. **Menu** — [config/config_menu.py](config/config_menu.py): row "Tgt switch gain" below "Tgt reach wt". The interval has no row.
+  6. **Tests** — [tests/tests.py](tests/tests.py): `TestTargetSwitching` (19 tests).
+
+  Not changed: the reach time, the choice of a new target, bursts, swimming, energy, sardines. Off by default.
+  Known effects (100 test worlds of 150 s, threat rule `"speed"`): with a gain of 1.0 s one always hungry fish catches about twice as much for nearly the same effort; a lock time of 2 s instead has no effect. Eight fish spend about 12% less energy each. Over seven minutes with their own energy reserves (48 worlds), a lone fish spends about 34% less energy and each of eight fish about 18% less. Whether a lone fish can live on it reliably is unresolved: 11 of 12 could pay all their costs. About 80% of the extra catches are fleeing sardines overtaken from behind at ordinary speed, so the gain depends on the sardines' escape, which is not calibrated.
+  Verified: 437/437 tests. Switched off, step by step identical to commit dce3b55 in 7 cases (CPU and GPU); 33 of 33 planted faults found; row checked in the real window.
+
 - 2026-12-16: Optional rules for when a sardine notices a sailfish.
   Why: a sardine fled every sailfish within 140 px at full strength, however slow it was and wherever it was going. Two alternatives can now be tested against that rule. The old rule stays the default, so default behavior is unchanged.
   What changed:
@@ -668,6 +683,7 @@ Sailfish:
 - ORBIT_BAITBALL: each sailfish accumulates its own orbit angle at its own speed and direction (per-fish `_orbit_speed_mult`, `_orbit_dir`, `_orbit_radius_mult` set at spawn), so fish naturally spread out around the perimeter instead of rotating together in a conga line. Stable per-fish lateralization (`attack_side` ±1, `lateralization_bias`) biases edge-target selection toward a preferred flank. Inward pressure tapers to zero inside the falloff radius and is capped per-frame. Drift damping counteracts detected baitball movement. Inter-sailfish spacing force breaks conga-line following. Deliberate strikes are patience/cooldown gated AND limited by `sailfish_max_simultaneous_baitball_strikes` and per-fish `_individual_strike_cooldown`.
 - TARGET_LOCK: stable single-target lock with predictive interception (`prediction_time` cap). Near active baitballs, lock is suppressed unless the target is on the outer edge.
 - Quick-reach preference (`sailfish_target_reach_weight`, default 0 = off): adds to a sardine's target score the sooner this fish could have it within eating range, given both velocities. Counts only while the fish may eat and no baitball is tracked. It reads no other sailfish.
+- Change of target (`sailfish_target_switch_gain`, default 0 = off): during TARGET_LOCK a hungry fish looks every `sailfish_target_check_interval` (0.5 s) and changes to the sardine with the shortest reach time if that is shorter by at least this many seconds. Not while handling or sated, in a burst or recovery, or near a baitball.
 - BURST_ATTACK: same interception at burst speed/force multipliers. Transitions to RECOVER when burst timer expires.
 - BAITBALL_STRIKE: high-speed center pass-through across baitball. Used as one deliberate strike mode after orbit patience.
 - RECOVER: post-burst/strike recovery; exits to ORBIT_BAITBALL when baitball context remains valid, otherwise to TRACK_SCHOOL/TARGET_LOCK.

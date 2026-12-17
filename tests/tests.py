@@ -7564,6 +7564,581 @@ class TestSailfishQuickReach(unittest.TestCase):
                                   random.getstate()))
 
 
+class TestTargetSwitching(unittest.TestCase):
+    """Check the optional change of target during a pursuit (sailfish_target_switch_gain).
+
+    Scenes are those of TestSailfishQuickReach: a 1400 x 700 world, eating range 25 px,
+    force 120 px/s^2.  ``at(t)`` gives the distance that takes t seconds to reach if the
+    sardine swims exactly like the fish.
+    """
+
+    EAT, FORCE = TestSailfishQuickReach.EAT, TestSailfishQuickReach.FORCE
+    _scene, _fill = TestSailfishQuickReach._scene, TestSailfishQuickReach._fill
+    _exact = TestSailfishQuickReach._exact
+    DT = 1 / 60
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    @staticmethod
+    def at(seconds):
+        """Return the distance (px) reached in *seconds* without relative motion."""
+        return 25.0 + 60.0 * seconds ** 2
+
+    def _pursuit(self, sardines, gain=1.0, weight=0.0, cooldown=5.0, **overrides):
+        """Build a scene whose first fish already follows the first sardine.
+
+        Args:
+            sardines: Rows (x, y, vx, vy).
+            gain: sailfish_target_switch_gain.
+            weight: sailfish_target_reach_weight.
+            cooldown: Burst cooldown left (seconds); above 0 it prevents a burst.
+            **overrides: As for TestSailfishQuickReach._scene().
+
+        Returns:
+            (simulation, fish).  The fish is in TARGET_LOCK with 3 s of lock time
+            left, and its next check is due.
+        """
+        sim, fish = self._scene(sardines, weight, sailfish_target_switch_gain=gain, **overrides)
+        fish.sm_to_track_school()
+        fish.sm_to_target_lock()
+        fish._target_sardine, fish._target_lock_timer = sim.sardines[0], 3.0
+        fish._burst_cooldown_timer = cooldown
+        return sim, fish
+
+    def _swimming_along(self, *seconds):
+        """Return sardines that swim like the fish of _along(), by their reach times.
+
+        The first lies ahead, the others to the left, to the right, and behind.
+        """
+        ways = ((1, 0), (0, 1), (0, -1), (-1, 0))
+        return [(700.0 + x * self.at(t), 350.0 + y * self.at(t), 80.0, 0.0)
+                for t, (x, y) in zip(seconds, ways)]
+
+    def _along(self, *seconds, **kwargs):
+        """Return a pursuit at 80 px/s beside sardines with these reach times."""
+        return self._pursuit(self._swimming_along(*seconds),
+                             fish=((700.0, 350.0, 80.0, 0.0),), **kwargs)
+
+    def _steer(self, sim, fish):
+        """Let *fish* decide once, without moving.  Return its target's list position."""
+        self._fill(sim)
+        fish._dt = self.DT
+        fish._compute_forces()
+        target = fish._target_sardine
+        return None if target is None else next(
+            i for i, s in enumerate(sim.sardines) if s is target)
+
+    def _count_checks(self, sim, steps):
+        """Run the world and return [(step, fish number, switched)] for every real check."""
+        import unittest.mock
+        import sim.sailfish as module
+        checks, step, original = [], [0], module.Sailfish._reconsider_target
+
+        def noted(fish, target, sardines):
+            due = (fish._target_check_timer <= 0.0 and fish._handling_timer <= 0.0
+                   and not fish.energy.sated)
+            result = original(fish, target, sardines)
+            if due:
+                checks.append((step[0], sim.sailfish.index(fish), result is not target))
+            return result
+        with unittest.mock.patch.object(module.Sailfish, "_reconsider_target", noted):
+            for step[0] in range(1, steps + 1):
+                sim.update(self.DT)
+        return checks
+
+    def _world(self, seed=3, **overrides):
+        """Return a world of 150 sardines and four always hungry fish, always the same."""
+        import random
+        random.seed(seed)
+        np.random.seed(seed)
+        sim = Simulation(SimConfig(**{**dict(
+            window_width=1400, window_height=700, num_sardines=150, num_sailfish=4,
+            num_algae=0, algae_respawn_rate=0.0, sardine_use_gpu=False,
+            sardine_starvation_time=0.0, sardine_eat_threshold=0,
+            sailfish_reproduction_enabled=False, sailfish_starvation_enabled=False,
+            sailfish_baitball_enabled=False, sailfish_energy_per_capture=1e-3,
+            sailfish_target_switch_gain=1.0), **overrides}))
+        rng = np.random.default_rng(seed)
+        for agent in (*sim.sardines, *sim.sailfish):
+            agent.position[:] = rng.uniform((400, 100), (1000, 600))
+        return sim
+
+    def _state(self, sim):
+        """Return everything that describes the world, as bytes, and the random state."""
+        import random
+        return (b"".join(a.position.tobytes() + a.velocity.tobytes()
+                         for a in (*sim.sardines, *sim.sailfish)),
+                [a.energy.reserve for a in sim.sailfish],
+                np.random.get_state()[1].tobytes(), random.getstate())
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_settings(self):
+        """Off by default; only finite values inside the ranges are accepted.
+
+        No arguments; returns None.
+        """
+        import dataclasses
+        gain, pause = "sailfish_target_switch_gain", "sailfish_target_check_interval"
+        self.assertEqual((getattr(SimConfig(), gain), getattr(SimConfig(), pause)), (0.0, 0.5))
+        for name, bad, good in ((gain, (-0.1, 4.01), (0, 1.0, 4.0, np.float64(0.5))),
+                                (pause, (0, 0.0, -0.5, 60.1), (1e-3, 0.5, 60))):
+            for value in (*bad, math.nan, math.inf, -math.inf, 10 ** 400):
+                with self.subTest(name, value=str(value)[:9]), self.assertRaises(ValueError):
+                    dataclasses.replace(CONFIG, **{name: value})
+            for value in (None, "1", True, [1.0]):
+                with self.subTest(name, value=value), self.assertRaises(TypeError):
+                    SimConfig(**{name: value})
+            for value in good:
+                self.assertEqual(getattr(SimConfig(**{name: value}), name), value)
+
+    def test_saved_settings(self):
+        """Valid values load and save; old files and bad values give the defaults.
+
+        Uses a temporary file, never the real boids_overrides.json.  No arguments;
+        returns None.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+        gain, pause = "sailfish_target_switch_gain", "sailfish_target_check_interval"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, expected in (({}, (0.0, 0.5)), ({gain: 1}, (1.0, 0.5)),
+                                        ({gain: 2.5, pause: 0.25}, (2.5, 0.25)),
+                                        ({gain: -1, pause: 0}, (0.0, 0.5)),
+                                        ({gain: math.nan, pause: "x"}, (0.0, 0.5)),
+                                        ({gain: 10 ** 400, pause: math.inf}, (0.0, 0.5)),
+                                        ({gain: True, pause: None}, (0.0, 0.5))):
+                    with self.subTest(saved=str(saved)[:60]):
+                        path.write_text(json.dumps(saved))
+                        loaded = SimConfig(**config_io.load_overrides())
+                        self.assertEqual((getattr(loaded, gain), getattr(loaded, pause)), expected)
+                config_io.save_config(SimConfig(**{gain: 1.0, pause: 0.4}))
+                saved = config_io.load_overrides()
+                self.assertEqual((saved[gain], saved[pause]), (1.0, 0.4))
+
+    def test_menu_row(self):
+        """The row exists, explains itself, and offers only valid values.
+
+        No arguments; returns None.
+        """
+        import config.config_menu as menu
+        row = next(r for r in menu._ROWS
+                   if getattr(r, "field", "") == "sailfish_target_switch_gain")
+        for part in ("0 = off", "hungry", "every 0.5 s"):
+            self.assertIn(part, menu._help_text(row))
+        self.assertEqual((row.min_val, row.max_val), (0.0, 4.0))
+        for value in (row.min_val, row.max_val):
+            SimConfig(sailfish_target_switch_gain=value)
+
+    # ── The condition ─────────────────────────────────────────────────
+
+    def test_threshold(self):
+        """Below 1.0 s of gain the target stays; from exactly 1.0 s on it changes.
+
+        No arguments; returns None.
+        """
+        for old, new, expected in ((1.4, 1.4, 0), (1.4, 2.0, 0), (1.4, 0.41, 0), (1.4, 0.4, 1),
+                                   (1.5, 0.5, 1), (1.4, 0.39, 1), (1.2, 0.2, 1), (1.4, 0.0, 1)):
+            for weight in (0.0, 2.0):
+                with self.subTest(old=old, new=new, weight=weight):
+                    self.assertEqual(self._steer(*self._along(old, new, weight=weight)), expected)
+        for gain, expected in ((1.0, 1), (1.0 + 1e-6, 0), (0.2, 1), (4.0, 0)):
+            with self.subTest(gain=gain):
+                self.assertEqual(self._steer(*self._along(1.4, 0.4, gain=gain)), expected)
+        # Out of reach counts as 4 s, the longest reach time there is.
+        rows = [(500.0, 350.0, -80.0, 0.0), (760.0, 350.0, 250.0, 0.0)]
+        self.assertEqual(self._steer(*self._pursuit(rows, gain=3.2)), 1)
+        self.assertEqual(self._steer(*self._pursuit(rows, gain=3.3)), 0)
+
+    def test_takes_the_quickest(self):
+        """Several sardines qualify: the shortest reach time wins, not the first, the
+        nearest, or the best target score.  Equal ones: the first in search order.
+
+        No arguments; returns None.
+        """
+        self.assertEqual(self._steer(*self._along(1.4, 0.4, 0.1, 0.3)), 2)
+        self.assertEqual(self._steer(*self._along(1.4, 0.2, 0.2)), 1)
+        # A still sardine 70 px ahead is quicker to reach than one 55 px behind.
+        rows = [(580.0, 350.0, 0.0, 0.0), (645.0, 350.0, 0.0, 0.0), (770.0, 350.0, 0.0, 0.0)]
+        self.assertEqual(self._steer(*self._pursuit(rows)), 2)
+
+    def test_matches_a_separate_calculation(self):
+        """Random scenes, also across world edges: the decision follows the documented
+        rule, worked out in plain loops with exact roots, for both target weights, and
+        whatever partners do.  No arguments; returns None."""
+        rng = np.random.default_rng(11)
+
+        def short(d, size):
+            return min((d + k * size for k in (-1, 0, 1)), key=abs)
+        checked = switched = 0
+        for case in range(80):
+            corner = [(700.0, 350.0), (5.0, 350.0), (1395.0, 3.0), (2.0, 698.0)][case % 4]
+            place = (np.array(corner) + rng.uniform(-170, 170, (25, 2))) % (1400.0, 700.0)
+            rows = np.hstack([place, rng.uniform(-100, 100, (25, 2))])
+            heading = rng.uniform(0, 2 * math.pi)
+            fish = [(*corner, 250 * math.cos(heading), 250 * math.sin(heading))]
+            partners = [(*((np.array(corner) + rng.uniform(-60, 60, 2)) % (1400.0, 700.0)),
+                         100.0, 0.0) for _ in range(2)]
+            times = {}
+            for i, (x, y, vx, vy) in enumerate(rows):
+                offset = short(x - corner[0], 1400), short(y - corner[1], 700)
+                if i == 0 or math.hypot(*offset) <= 150.0:
+                    times[i] = self._exact(offset, (vx - fish[0][2], vy - fish[0][3]))
+            others = sorted((t, i) for i, t in times.items() if i)
+            if math.dist((0, 0), (short(rows[0][0] - corner[0], 1400),
+                                  short(rows[0][1] - corner[1], 700))) > 220.0:
+                continue                                             # would be given up
+            gain = times[0] - others[0][0]
+            if abs(gain - 1.0) < 5e-3 or others[1][0] - others[0][0] < 5e-3:
+                continue                                             # depends on rounding
+            expected = others[0][1] if gain >= 1.0 else 0
+            for weight, company in ((0.0, []), (2.0, []), (0.0, partners)):
+                sim, first = self._pursuit(rows, weight=weight, fish=fish + company)
+                for other in sim.sailfish[1:]:                       # partners hold the best one
+                    other._target_sardine = sim.sardines[others[0][1]]
+                self.assertEqual(self._steer(sim, first), expected, (case, weight, len(company)))
+            checked += 1
+            switched += expected > 0
+        self.assertGreater(checked, 50)
+        self.assertGreater(switched, 15)
+        self.assertGreater(checked - switched, 15)
+
+    def test_ignores_sardines_it_cannot_take(self):
+        """Dead sardines and those beyond the acquire radius are no alternatives; with no
+        other sardine near, nothing happens.  No arguments; returns None."""
+        sim, fish = self._along(1.4, 0.2, 0.4)
+        sim.sardines[1].is_alive = False
+        self.assertEqual(self._steer(sim, fish), 2)
+        for sardine in sim.sardines[1:]:
+            sardine.is_alive = False
+        fish._target_check_timer, fish._target_sardine = 0.0, sim.sardines[0]
+        self.assertEqual(self._steer(sim, fish), 0)
+        self.assertEqual(self._steer(*self._along(1.4)), 0)
+        far = [(700.0, 490.0, 0.0, 0.0), (855.0, 350.0, -100.0, 0.0)]    # 155 px ahead, 0.4 s
+        self.assertEqual(self._steer(*self._pursuit(far)), 0)
+        far[1] = (845.0, 350.0, -100.0, 0.0)
+        self.assertEqual(self._steer(*self._pursuit(far)), 1)
+
+    def test_without_motion(self):
+        """Fish and sardines that stand still give a finite, correct decision.
+
+        No arguments; returns None.
+        """
+        still = [(700.0 + self.at(1.4), 350.0, 0.0, 0.0), (700.0, 350.0 + self.at(0.3), 0.0, 0.0)]
+        for speed in (0.0, 1e-12):
+            sim, fish = self._pursuit(still, fish=((700.0, 350.0, speed, 0.0),))
+            self.assertEqual(self._steer(sim, fish), 1)
+            self.assertTrue(np.isfinite(fish.acceleration).all())
+
+    # ── When it may look ──────────────────────────────────────────────
+
+    def test_rhythm(self):
+        """The first check comes 0.5 s after a choice and then every 0.5 s, whether or not
+        the fish switches, and never twice in one step.  No arguments; returns None."""
+        still = dict(weight_flee=0.0, weight_cohesion=0.0, weight_alignment=0.0,
+                     weight_separation=0.0, sardine_min_speed=0.0, sailfish_eat_radius=1.0,
+                     sailfish_target_lock_time=1e6, sailfish_target_drop_radius=1e6)
+        for interval, steps in ((0.5, 30), (0.1, 6), (1e-3, 1)):
+            # The fish first chooses the nearer sardine, behind it, and swims to the other.
+            rows = [(610.0, 350.0, 0.0, 0.0), (820.0, 390.0, 0.0, 0.0)]
+            for gain in (4.0, 1e-6):
+                sim, fish = self._scene(rows, 0.0, sailfish_target_switch_gain=gain,
+                                        sailfish_target_check_interval=interval, **still)
+                fish._burst_cooldown_timer = 1e6
+                checks = self._count_checks(sim, 200)
+                with self.subTest(interval=interval, gain=gain):
+                    # Chosen in step 1, so the first check is in step 1 + steps.
+                    self.assertEqual([c[0] for c in checks], list(range(1 + steps, 201, steps)))
+                    self.assertEqual(any(c[2] for c in checks), gain < 1)
+
+    def test_not_while_it_could_not_eat_or_is_in_a_burst(self):
+        """No check during a burst, recovery, handling, while sated, or near a baitball.
+        The waiting time runs on, so the fish looks at its first chance.
+
+        No arguments; returns None.
+        """
+        import unittest.mock
+        from sim.simulation import _BaitballInfo
+
+        def burst(fish):
+            fish._burst_timer = 0.3
+            fish.sm_to_burst_attack()
+
+        def recover(fish):
+            burst(fish)
+            fish._burst_timer, fish._recovery_timer = 0.0, 0.3
+            fish.sm_to_recover()
+        blocks = {"burst": burst, "recovery": recover,
+                  "handling": lambda fish: setattr(fish, "_handling_timer", 1e-6),
+                  "sated": lambda fish: setattr(fish.energy, "sated", True)}
+        for name, block in blocks.items():
+            sim, fish = self._along(1.4, 0.2)
+            block(fish)
+            with self.subTest(name), unittest.mock.patch(
+                    "sim.sailfish._reach_times", side_effect=AssertionError):
+                self._steer(sim, fish)
+                self.assertIs(fish._target_sardine, sim.sardines[0])
+                self.assertEqual(fish._target_check_timer, 0.0)      # still due
+        sim, fish = self._along(1.4, 0.2)
+        ball = _BaitballInfo(bid=1, cx=100.0, cy=100.0, radius=40.0, count=30, density=0.0)
+        fish._select_active_baitball = lambda dt: ball
+        fish._should_enter_orbit_baitball = lambda baitball: False
+        self.assertEqual(self._steer(sim, fish), 0)
+        # The end of handling and the return of hunger: the next decision is a check.
+        for field, owner in (("_handling_timer", lambda f: f), ("sated", lambda f: f.energy)):
+            sim, fish = self._along(1.4, 0.2)
+            setattr(owner(fish), field, 1.0)
+            self.assertEqual(self._steer(sim, fish), 0)
+            setattr(owner(fish), field, 0.0)
+            self.assertEqual(self._steer(sim, fish), 1)
+
+    def test_waiting_time_runs_in_every_state(self):
+        """In a running world the waiting time falls by one step per step during handling,
+        rest, burst, and recovery, and stops at 0.  No arguments; returns None."""
+        rows = [(700.0 + 100.0, 350.0, 0.0, 0.0), (640.0, 350.0, 0.0, 0.0)]
+        for name in ("handling", "sated", "burst", "recovery"):
+            sim, fish = self._pursuit(rows, sailfish_eat_radius=1.0,
+                                      sailfish_capture_handling_time=5.0)
+            fish._target_check_timer = 0.1
+            if name == "handling":
+                fish._handling_timer = 5.0
+            elif name == "sated":
+                fish.energy = type(fish.energy)(40.0, 60.0, 140.0, initial=140.0, sated=True)
+            else:
+                fish._burst_timer = 5.0
+                fish.sm_to_burst_attack()
+                if name == "recovery":
+                    fish._burst_timer, fish._recovery_timer = 0.0, 5.0
+                    fish.sm_to_recover()
+            seen = []
+            for _ in range(8):
+                sim.update(self.DT)
+                seen.append(fish._target_check_timer)
+            with self.subTest(name):
+                np.testing.assert_allclose(seen, [5/60, 4/60, 3/60, 2/60, 1/60, 0, 0, 0], atol=1e-9)
+                self.assertEqual(seen[5:], [0.0, 0.0, 0.0])
+
+    def test_losing_the_target(self):
+        """A dead, escaped, or timed-out target is replaced by the ordinary choice, as
+        before, and the waiting time starts again.  No arguments; returns None."""
+        def dead(sim, fish):
+            sim.sardines[0].is_alive = False
+
+        def escaped(sim, fish):
+            sim.sardines[0].position[:] = 100.0, 100.0
+
+        def over(sim, fish):
+            fish._target_lock_timer = 0.0
+        for lose in (dead, escaped, over):
+            chosen = []
+            for gain in (0.0, 1.0):
+                sim, fish = self._along(1.4, 0.5, 0.4, gain=gain)
+                lose(sim, fish)
+                sim.sardines = [s for s in sim.sardines if s.is_alive]
+                picks = []
+                for _ in range(2):                                   # release, then choose
+                    self._steer(sim, fish)
+                    picks.append(fish._target_sardine and tuple(fish._target_sardine.position))
+                chosen.append(picks)
+                with self.subTest(lose.__name__, gain=gain):
+                    self.assertIsNone(picks[0])
+                    self.assertIsNotNone(picks[1])
+                    self.assertEqual(fish._target_lock_timer, 4.0)
+                    self.assertEqual(fish._target_check_timer, 0.5)
+            self.assertEqual(chosen[0], chosen[1])
+
+    # ── What a switch changes ─────────────────────────────────────────
+
+    def test_switch_changes_only_target_lock_and_waiting_time(self):
+        """Every attribute of the fish and every random number stays, except the target,
+        its lock time, and the waiting time.  Without a switch the lock time stays too.
+
+        No arguments; returns None.
+        """
+        import copy
+        import random
+
+        def picture(thing):
+            names = {n for c in type(thing).__mro__ for n in getattr(c, "__slots__", ())}
+            return {n: copy.copy(getattr(thing, n)) for n in {*getattr(thing, "__dict__", {}), *names}
+                    if isinstance(getattr(thing, n), (int, float, str, bool, type(None), np.ndarray))}
+        for new, expected in ((0.4, {"_target_lock_timer", "_target_check_timer"}),
+                              (0.5, {"_target_check_timer"})):
+            sim, fish = self._along(1.4, new, cooldown=2.5)
+            fish._burst_timer, fish._recovery_timer, fish._no_sardines_timer = 0.11, 0.12, 0.13
+            before = picture(fish), picture(fish.energy), fish.state
+            chance = np.random.get_state()[1].tobytes(), np.random.get_state()[2], random.getstate()
+            result = fish._reconsider_target(sim.sardines[0], sim.sardines)
+            after = picture(fish), picture(fish.energy), fish.state
+            with self.subTest(new=new):
+                self.assertIs(result, sim.sardines[new == 0.4])
+                self.assertIs(result, fish._target_sardine)
+                changed = {n for n in before[0] if not np.array_equal(before[0][n], after[0][n])}
+                self.assertEqual(changed, expected)
+                self.assertEqual(before[1:], after[1:])
+                self.assertEqual(fish._target_lock_timer, 4.0 if new == 0.4 else 3.0)
+                self.assertEqual(fish._target_check_timer, 0.5)
+                self.assertEqual(chance, (np.random.get_state()[1].tobytes(),
+                                          np.random.get_state()[2], random.getstate()))
+
+    def test_bursts_keep_their_rules(self):
+        """With frequent switching a burst still lasts its full time at most, starts only
+        when the cooldown is over, and is followed by recovery and a full cooldown.
+
+        No arguments; returns None.
+        """
+        sim = self._world(sailfish_burst_duration=0.5, sailfish_burst_cooldown=1.5,
+                          sailfish_recovery_duration=0.4)
+        before = [("patrol", 0.0, 0.0, 0.0)] * 4
+        bursts = switches = 0
+        targets = [None] * 4
+        for _ in range(1200):
+            sim.update(self.DT)
+            for i, fish in enumerate(sim.sailfish):
+                state, left, pause, rest = before[i]
+                now = fish.state, fish._burst_timer, fish._burst_cooldown_timer, fish._recovery_timer
+                if now[0] == "burst_attack" and state != "burst_attack":
+                    bursts += 1
+                    self.assertEqual(pause, 0.0)
+                    self.assertAlmostEqual(now[1], 0.5 - self.DT)
+                elif now[0] == "burst_attack":
+                    self.assertAlmostEqual(now[1], left - self.DT)
+                    self.assertIs(fish._target_sardine, targets[i])  # no switch in a burst
+                elif state == "burst_attack":
+                    self.assertEqual(now[0], "recover")
+                    self.assertGreater(now[2], 1.5 - 2 * self.DT)
+                elif pause > 0.0:
+                    self.assertAlmostEqual(now[2], max(0.0, pause - self.DT))
+                if state == "recover" and rest > 1.5 * self.DT:
+                    self.assertEqual(now[0], "recover")
+                switches += (state == now[0] == "target_lock" and targets[i] is not None
+                             and targets[i].is_alive
+                             and fish._target_sardine not in (None, targets[i]))
+                before[i], targets[i] = now, fish._target_sardine
+        self.assertGreater(bursts, 10)
+        self.assertGreater(switches, 10)
+
+    def test_burst_may_follow_a_switch_at_once(self):
+        """If the new target is near enough and the cooldown is over, the burst starts in
+        the same step, exactly as after any other choice.  No arguments; returns None."""
+        for cooldown, state in ((0.0, "burst_attack"), (0.01, "target_lock")):
+            sim, fish = self._along(1.4, 0.4, cooldown=cooldown, sailfish_burst_duration=0.7,
+                                    sailfish_burst_trigger_radius=90.0)
+            self.assertEqual(self._steer(sim, fish), 1)
+            self.assertEqual(fish.state, state)
+            self.assertEqual(fish._burst_timer, 0.7 if cooldown == 0.0 else 0.0)
+
+    def test_motion_stays_continuous(self):
+        """A switch turns the steering force, never the velocity: with the swimming rule on,
+        no step changes it by more than force and drag allow, and every step costs its
+        effort, nothing else.  No arguments; returns None."""
+        from sim.energy import effort_cost
+        sim = self._world(sailfish_glide_length=500.0, sailfish_effort_cost_enabled=True)
+        cfg = sim.config
+        strength = cfg.sailfish_max_force * max(1.0, cfg.weight_pursuit, cfg.weight_target_pursuit)
+        switches = 0
+        for _ in range(900):
+            velocity = [f.velocity.copy() for f in sim.sailfish]
+            asked = [f.energy.requested for f in sim.sailfish]
+            target = [(f.state, f._target_sardine) for f in sim.sailfish]
+            sim.update(self.DT)
+            for i, fish in enumerate(sim.sailfish):
+                factor = cfg.sailfish_burst_force_mult if fish.state in (
+                    "burst_attack", "recover") or target[i][0] == "burst_attack" else 1.0
+                limit = (strength * factor + np.hypot(*velocity[i]) ** 2 / 500.0) * self.DT
+                self.assertLess(np.hypot(*(fish.velocity - velocity[i])), limit * 1.02)
+                cost = effort_cost(fish.swim_work, self.DT, cfg.sailfish_energy_speed_cost, 500.0)
+                self.assertAlmostEqual(fish.energy.requested - asked[i], cost, places=9)
+                if (target[i][0] == fish.state == "target_lock" and target[i][1] is not None
+                        and target[i][1].is_alive
+                        and fish._target_sardine not in (None, target[i][1])):
+                    switches += 1
+        self.assertGreater(switches, 10)
+
+    def test_switches_are_rare_enough(self):
+        """In a running world, checks of one fish are at least 0.5 s apart, and so are its
+        switches; nothing flips back and forth.  No arguments; returns None."""
+        checks = self._count_checks(self._world(), 1200)
+        for i in range(4):
+            mine = [c[0] for c in checks if c[1] == i]
+            self.assertGreater(len(mine), 5)
+            self.assertGreaterEqual(min(b - a for a, b in zip(mine, mine[1:])), 30)
+        self.assertGreater(sum(c[2] for c in checks), 10)
+        # Two still sardines change places every 0.1 s, so that each look favors a switch.
+        rows = [(700.0 + self.at(1.4), 350.0, 0.0, 0.0), (700.0, 350.0 + self.at(0.3), 0.0, 0.0)]
+        sim, fish = self._pursuit(rows, cooldown=1e6, sailfish_target_lock_time=1e6)
+        fish._target_lock_timer, changes = 1e6, []
+        for step in range(240):
+            now = rows[::-1] if step // 6 % 2 else rows
+            for sardine, row in zip(sim.sardines, now):
+                sardine.position[:], sardine.velocity[:] = row[:2], row[2:]
+            fish.position[:], fish.velocity[:] = (700.0, 350.0), (0.0, 0.0)
+            before = fish._target_sardine
+            sim.update(self.DT)
+            if fish._target_sardine is not before:
+                changes.append(step)
+        self.assertGreater(len(changes), 3)
+        self.assertGreaterEqual(min(b - a for a, b in zip(changes, changes[1:])), 30)
+        # Without any motion of the sardines, a switch is never taken back.
+        sim, fish = self._along(1.4, 0.4)
+        self.assertEqual(self._steer(sim, fish), 1)
+        for _ in range(5):
+            fish._target_check_timer = 0.0
+            self.assertEqual(self._steer(sim, fish), 1)
+
+    # ── Switching it on and off ───────────────────────────────────────
+
+    def test_live_change(self):
+        """A live change releases the target and its times, as before, and then acts.
+
+        No arguments; returns None.
+        """
+        import dataclasses
+        sim, fish = self._along(1.4, 0.4, gain=0.0)
+        self.assertEqual(self._steer(sim, fish), 0)
+        fish._target_check_timer = 0.3
+        sim.apply_config(dataclasses.replace(sim.config, sailfish_target_switch_gain=1.0))
+        self.assertIsNone(fish._target_sardine)
+        self.assertEqual((fish._target_lock_timer, fish._target_check_timer), (0.0, 0.0))
+        for gain, expected in ((1.0, 1), (0.0, 0), (1.1, 0), (0.9, 1)):
+            sim.apply_config(dataclasses.replace(
+                sim.config, sailfish_target_switch_gain=gain, sailfish_target_check_interval=0.2))
+            fish.sm_to_track_school()
+            fish.sm_to_target_lock()
+            fish._target_sardine, fish._target_lock_timer = sim.sardines[0], 3.0
+            fish._burst_cooldown_timer = 5.0
+            with self.subTest(gain=gain):
+                self.assertEqual(self._steer(sim, fish), expected)
+                self.assertEqual(fish._target_check_timer, 0.2 if gain else 0.0)
+
+    def test_off_changes_no_world(self):
+        """With a gain of 0 the check is never entered, whatever the interval, and a world
+        whose checks never find enough gain is the same world.  No arguments; returns None."""
+        import unittest.mock
+        from sim.sailfish import Sailfish
+
+        def run(**overrides):
+            sim = self._world(**overrides)
+            for _ in range(300):
+                sim.update(self.DT)
+            return self._state(sim)
+        for weight in (0.0, 2.0):
+            base = dict(sailfish_target_reach_weight=weight)
+            with unittest.mock.patch.object(Sailfish, "_reconsider_target",
+                                            side_effect=AssertionError):
+                off = run(sailfish_target_switch_gain=0.0, **base)
+                self.assertEqual(off, run(sailfish_target_switch_gain=0.0,
+                                          sailfish_target_check_interval=0.01, **base))
+            with unittest.mock.patch("sim.sailfish._SWITCH_GAIN_EPS", -10.0):
+                self.assertEqual(off, run(**base))                   # checks, but no switch
+            self.assertNotEqual(off[0], run(**base)[0])
+
+
 # =============================================================================
 # WebGPU sardine backend tests
 # =============================================================================

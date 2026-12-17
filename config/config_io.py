@@ -46,6 +46,7 @@ from typing import Any
 
 from config.config import (
     ENERGY_RANGES,
+    TARGET_SWITCH_RANGES,
     SimConfig,
     validate_capture_handling_time,
     validate_energy_marks,
@@ -54,6 +55,7 @@ from config.config import (
     validate_glide_length,
     validate_handling_speed_mult,
     validate_target_reach_weight,
+    validate_target_switch_setting,
     validate_threat_rule,
 )
 
@@ -96,6 +98,7 @@ _RANGE_CHECKS: dict[str, Any] = {
     "sailfish_handling_speed_mult": validate_handling_speed_mult,
     "sailfish_target_reach_weight": validate_target_reach_weight,
     **{name: partial(validate_energy_setting, name) for name in ENERGY_RANGES},
+    **{name: partial(validate_target_switch_setting, name) for name in TARGET_SWITCH_RANGES},
 }
 
 # Reserve marks that must fit together, in the order of validate_energy_marks().

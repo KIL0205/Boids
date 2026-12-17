@@ -618,6 +618,12 @@ class Simulation:
                 # Decrement individual-target lock timer (counts down to 0, then lock releases).
                 if sf._target_lock_timer > 0.0:
                     sf._target_lock_timer = max(0.0, sf._target_lock_timer - dt)
+                # Time until the next look at other targets (sailfish_target_switch_gain).
+                # It runs in every state, with the same tolerance as the handling time.
+                if sf._target_check_timer > 0.0:
+                    sf._target_check_timer -= dt
+                    if sf._target_check_timer <= _HANDLING_TIMER_EPS:
+                        sf._target_check_timer = 0.0
                 # Per-fish baitball strike cooldown (proto-collaboration).
                 if sf._individual_strike_cooldown > 0.0:
                     sf._individual_strike_cooldown = max(0.0, sf._individual_strike_cooldown - dt)
@@ -1894,6 +1900,7 @@ class Simulation:
             # changed so stale targets are released; they will re-acquire next frame.
             agent._target_sardine    = None
             agent._target_lock_timer = 0.0
+            agent._target_check_timer = 0.0
             agent._burst_timer          = 0.0
             agent._burst_cooldown_timer = 0.0
             agent._baitball_strike_timer = 0.0

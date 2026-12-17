@@ -26,8 +26,10 @@ TARGET_LOCK     One sardine has been chosen and locked.  Sailfish steers
                 toward its predicted future position (predictive
                 interception).  Lock is released when the target dies,
                 escapes beyond ``sailfish_target_drop_radius``, or the
-                lock timer expires.  Transitions to BURST_ATTACK when the
-                target is close enough and burst cooldown is ready.
+                lock timer expires.  With ``sailfish_target_switch_gain``
+                above 0, a hungry fish may also change to a sardine that it
+                can reach clearly sooner.  Transitions to BURST_ATTACK when
+                the target is close enough and burst cooldown is ready.
 
 BURST_ATTACK    High-speed sprint toward the locked target using the same
                 predictive interception as TARGET_LOCK, but at a
@@ -89,6 +91,9 @@ _EPS2: float = 1e-18  # division-by-zero guard in separation force
 _REACH_HORIZON: float = 4.0  # seconds
 _REACH_STEP: float = 0.02    # seconds
 _REACH_MOMENTS: np.ndarray = np.arange(0.0, _REACH_HORIZON + 0.5 * _REACH_STEP, _REACH_STEP)
+# Tolerance (seconds) for comparing two reach times with sailfish_target_switch_gain, so
+# that rounding cannot refuse a switch that gains exactly the required time.
+_SWITCH_GAIN_EPS: float = 1e-9
 
 _DECISION_ISOLATED: str = "isolated_target"
 _DECISION_ORBIT: str = "baitball_orbit"
@@ -316,8 +321,12 @@ class Sailfish(Boid):
         # ── Individual prey targeting ─────────────────────────────────
         # _target_sardine:    the locked sardine (or None).
         # _target_lock_timer: seconds remaining; decremented by Simulation.
+        # _target_check_timer: seconds until the fish may compare its target with
+        #   other sardines again (sailfish_target_switch_gain); decremented by
+        #   Simulation in every state.
         self._target_sardine: "object | None" = None
         self._target_lock_timer: float = 0.0
+        self._target_check_timer: float = 0.0
 
         # ── Burst attack timers ───────────────────────────────────────
         # _burst_timer:          seconds remaining in current burst.
@@ -577,8 +586,7 @@ class Sailfish(Boid):
                     state = self.state
                     baitball = decision.baitball
                 elif decision.kind == _DECISION_ISOLATED and decision.target is not None:
-                    self._target_sardine = decision.target
-                    self._target_lock_timer = cfg.sailfish_target_lock_time
+                    self._lock_target(decision.target)
                     tgt = decision.target
                     self.sm_to_target_lock()
                     state = self.state
@@ -622,8 +630,7 @@ class Sailfish(Boid):
                         and self._individual_strike_cooldown <= 0.0
                         and self._active_baitball_strikes < cfg.sailfish_max_simultaneous_baitball_strikes
                     ):
-                        self._target_sardine = decision.target
-                        self._target_lock_timer = cfg.sailfish_target_lock_time
+                        self._lock_target(decision.target)
                         self.sm_orbit_to_target_lock()
                         self._mark_group_strike("edge")
                         state = self.state
@@ -643,6 +650,16 @@ class Sailfish(Boid):
                     self._arm_orbit_patience()
                     state = self.state
                     tgt = None
+
+        # Optional: change to a sardine within clearly quicker reach.  Not near a
+        # baitball, where the block above decides.
+        if (
+            cfg.sailfish_target_switch_gain > 0.0
+            and state == "target_lock"
+            and tgt is not None
+            and baitball is None
+        ):
+            tgt = self._reconsider_target(tgt, sardines)
 
         if state in ("target_lock", "burst_attack"):
             if tgt is None:
@@ -957,6 +974,55 @@ class Sailfish(Boid):
         if can_orbit and baitball is not None:
             return _HuntingDecision(_DECISION_ORBIT, baitball=baitball)
         return _HuntingDecision(_DECISION_COM, baitball=baitball)
+
+    def _lock_target(self, sardine: object) -> None:
+        """Take *sardine* as the new target: full lock time, full time to the next check."""
+        self._target_sardine = sardine
+        self._target_lock_timer = self._config.sailfish_target_lock_time
+        self._target_check_timer = self._config.sailfish_target_check_interval
+
+    def _reconsider_target(self, target: object, sardines: list) -> object:
+        """Change the target if another sardine is within clearly quicker reach.
+
+        Call only in TARGET_LOCK with a valid target.  Nothing happens before the check
+        is due, while the fish is sated, or while it handles a capture, when it could
+        not eat on arrival.  The rule and its limits: ``SimConfig.
+        sailfish_target_switch_gain``.  It uses present positions and velocities of
+        this fish and of sardines within sailfish_target_acquire_radius, and nothing
+        about other sailfish.
+
+        Args:
+            target: The present target, alive.
+            sardines: Sardines this fish notices, in grid order.
+
+        Returns:
+            The target to follow from now on, old or new.  Side effects: a check
+            restarts the check timer, and a switch also takes the new target with a
+            full lock time.  No other timer, state, speed, or reserve changes.
+        """
+        cfg = self._config
+        if self._target_check_timer > 0.0 or self._handling_timer > 0.0 or self.energy.sated:
+            return target
+        self._target_check_timer = cfg.sailfish_target_check_interval
+
+        options = [target, *(s for s in sardines if s is not target and s.is_alive)]
+        offsets = np.array([(s._gx, s._gy) for s in options]) - self.position
+        world = np.array((self._W, self._H))
+        offsets -= world * np.round(offsets / world)             # shortest way round
+        near = (offsets ** 2).sum(axis=1) <= cfg.sailfish_target_acquire_radius ** 2
+        near[0] = True                                           # row 0: the target itself
+        rows = np.flatnonzero(near)
+        if len(rows) == 1:
+            return target
+
+        drifts = np.array([(options[i]._gvx, options[i]._gvy) for i in rows]) - self.velocity
+        times = _reach_times(offsets[rows], drifts, cfg.sailfish_eat_radius,
+                             cfg.sailfish_max_force)
+        best = 1 + int(np.argmin(times[1:]))                     # the first one, if equal
+        if times[0] - times[best] < cfg.sailfish_target_switch_gain - _SWITCH_GAIN_EPS:
+            return target
+        self._lock_target(options[rows[best]])
+        return self._target_sardine
 
     def _score_individual_candidate(
         self,

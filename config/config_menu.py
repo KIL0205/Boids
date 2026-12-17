@@ -222,6 +222,10 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
               help_text="Preference for sardines the fish can be at soon, given "
                         "its speed and heading. Counts only while it may eat, "
                         "not near a baitball. 0 = off."),
+    _MenuItem("Tgt switch gain", "sailfish_target_switch_gain",    0.1,  0.5,  0.0,   4.0,
+              help_text="A hungry fish changes to another sardine if it can be "
+                        "there at least this many seconds sooner. It looks "
+                        "every 0.5 s, not in bursts. 0 = off."),
     _MenuItem("Tgt decision m",  "sailfish_target_decision_margin", 0.02, 0.1, 0.0, 2.0),
     # School-pressure / orbit bias (activates when no target, school dense)
     _MenuItem("Pressure str",    "sailfish_school_pressure_strength",        0.1, 0.5, 0.0, 5.0),
