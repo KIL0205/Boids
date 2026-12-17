@@ -108,6 +108,49 @@ def validate_target_reach_weight(weight: float) -> None:
         )
 
 
+# How a sardine judges a sailfish; meaning of each rule: sim/threat.py.
+SARDINE_THREAT_RULES: tuple[str, ...] = ("distance", "speed", "approach")
+
+
+def validate_threat_rule(rule: str) -> None:
+    """Check a value for ``SimConfig.sardine_threat_rule``.
+
+    Args:
+        rule: Proposed rule name.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *rule* is not a string.
+        ValueError: If *rule* is not one of ``SARDINE_THREAT_RULES``.
+    """
+    if not isinstance(rule, str):
+        raise TypeError(f"sardine_threat_rule must be a str, got {rule!r}")
+    if rule not in SARDINE_THREAT_RULES:
+        raise ValueError(
+            f"sardine_threat_rule must be one of {SARDINE_THREAT_RULES}, got {rule!r}")
+
+
+def validate_flee_near_radius(radius: float) -> None:
+    """Check a value for ``SimConfig.radius_flee_near``.
+
+    Args:
+        radius: Proposed distance in pixels.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *radius* is not a real number, or is a bool.
+        ValueError: If *radius* is not from 0 to 10,000, or is NaN.
+    """
+    if isinstance(radius, bool) or not isinstance(radius, numbers.Real):
+        raise TypeError(f"radius_flee_near must be a number, got {radius!r}")
+    if not 0.0 <= radius <= 10_000.0:                                    # rejects NaN too
+        raise ValueError(f"radius_flee_near must be from 0 to 10000, got {radius!r}")
+
+
 # Allowed range of each numeric energy setting: smallest value, whether it is
 # itself allowed, and largest value.  The upper bound of 1e6 units is far beyond any
 # sensible reserve; it keeps single steps from vanishing in rounding.
@@ -1183,6 +1226,25 @@ class SimConfig:
     # may cause the school to disperse before sailfish can orbit it.
     radius_flee: float = 140.0
 
+    # What makes a sailfish within radius_flee noticeable (sim/threat.py):
+    #   "distance"  — nothing else counts; every sailfish within radius_flee
+    #                 is fled (original rule).
+    #   "speed"     — the slower a sailfish swims, the nearer it must come:
+    #                 80 px/s is noticed at 79 px, 250 px/s and more at 140 px.
+    #   "approach"  — as "speed", but only the part of its motion that points at
+    #                 the sardine counts. Passing and departing fish are ignored
+    #                 until they are within radius_flee_near.
+    # Changes only the distance, not the direction or strength of flight.
+    # "speed" and "approach" are experimental, and not measured on sardines.
+    # The mouse predator is not affected.  Takes effect at once when changed.
+    sardine_threat_rule: str = "distance"
+
+    # Smallest distance at which the "approach" rule notices a sailfish,
+    # whatever it does (pixels).  Other rules do not use it.  It must leave a
+    # sardine time to escape: more than sailfish_eat_radius.  0 = no minimum,
+    # meant for tests only.  Never acts beyond radius_flee.  No menu row.
+    radius_flee_near: float = 45.0
+
     # Force weight on the sardine flee steer.  Must substantially exceed
     # weight_separation (2.0) so flight from predators overrides normal
     # personal-space rules.  Values around 15–25 produce strong but not
@@ -1612,8 +1674,10 @@ class SimConfig:
                 infinite, or NaN, if ``sailfish_handling_speed_mult`` is not
                 above 0 and at most 1, if ``sailfish_glide_length`` is not
                 between 0 and 10,000, if ``sailfish_target_reach_weight`` is not
-                between 0 and 5, if an energy setting is out of range, or if the
-                energy marks do not fit together.
+                between 0 and 5, if ``sardine_threat_rule`` is unknown, if
+                ``radius_flee_near`` is not between 0 and 10,000, if an energy
+                setting is out of range, or if the energy marks do not fit
+                together.
             TypeError: If one of these settings has the wrong type.
         """
         validate_capture_handling_time(self.sailfish_capture_handling_time)
@@ -1623,6 +1687,8 @@ class SimConfig:
             raise TypeError("sailfish_effort_cost_enabled must be a bool, "
                             f"got {self.sailfish_effort_cost_enabled!r}")
         validate_target_reach_weight(self.sailfish_target_reach_weight)
+        validate_threat_rule(self.sardine_threat_rule)
+        validate_flee_near_radius(self.radius_flee_near)
         for name in ENERGY_RANGES:
             validate_energy_setting(name, getattr(self, name))
         validate_energy_marks(self.sailfish_energy_hungry_below,

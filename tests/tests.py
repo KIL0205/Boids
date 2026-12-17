@@ -7819,6 +7819,401 @@ class TestSardineGPUBackend(unittest.TestCase):
 
 
 # =============================================================================
+# How sardines notice sailfish (sim/threat.py)
+# =============================================================================
+
+class TestSardineThreat(unittest.TestCase):
+    """Check at which distance a sardine notices a sailfish under each threat rule.
+
+    The expected forces come from ``_expected()``, a second version of the rules written
+    for these tests.  Flight distance 140 px, minimum distance 45 px, flee weight 20.
+    """
+
+    DT = 1 / 60
+    MOTION_RULES = ("speed", "approach")
+
+    @classmethod
+    def setUpClass(cls):
+        """Create the graphics-card backend once; None without wgpu.  Returns None."""
+        from sim.sardine_gpu import try_create_backend
+        cls.gpu = try_create_backend()
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _cfg(self, rule="distance", **overrides):
+        """Return a config for an empty sea in which sardines only flee."""
+        return SimConfig(**{**dict(
+            window_width=1400, window_height=700, num_sardines=0, num_sailfish=0,
+            num_algae=0, algae_respawn_rate=0.0, sardine_starvation_time=0.0,
+            sardine_eat_threshold=0, sailfish_starvation_enabled=False,
+            weight_separation=0.0, weight_alignment=0.0, weight_cohesion=0.0,
+            weight_noise=0.0, mouse_predator_enabled=False, sardine_threat_rule=rule,
+        ), **overrides})
+
+    def _world(self, cfg, prey, hunters):
+        """Place animals, each given as (x, y, vx, vy), and fill the grids.
+
+        Returns:
+            A Simulation that is ready for a force calculation or for update().
+        """
+        from sim.sailfish import Sailfish
+        from sim.sardine import Sardine
+        sim = Simulation(cfg)
+        for x in prey:
+            sim.sardines.append(Sardine(*map(float, x), cfg, sim._grid,
+                                        sim._sailfish_grid, sim._mouse_stimulus))
+        for x in hunters:
+            fish = Sailfish(*map(float, x), cfg, sim._grid, sim._sailfish_grid)
+            fish.velocity[:] = x[2:]
+            sim.sailfish.append(fish)
+        self._fill(sim)
+        return sim
+
+    def _fill(self, sim):
+        """Rebuild the grids and the sardine table as update() does."""
+        sim._grid.clear()
+        sim._sailfish_grid.clear()
+        for a in sim.sardines:
+            sim._grid.insert(a)
+        for a in sim.sailfish:
+            sim._sailfish_grid.insert(a)
+        sim._s_n = len(sim.sardines)
+        sim._ensure_sardine_capacity(max(1, sim._s_n))
+        for i, s in enumerate(sim.sardines):
+            s._idx = i
+            sim._s_pos[i] = s._gx, s._gy
+            sim._s_vel[i] = s._gvx, s._gvy
+
+    def _forces(self, sim, backend):
+        """Return the sardines' accelerations (n, 2) from one of the three versions.
+
+        Args:
+            sim: From _world().  "batch" and "gpu" need at least 500 sardines.
+            backend: "single", "batch", or "gpu".
+        """
+        if backend == "single":
+            for s in sim.sardines:
+                s.acceleration[:] = 0.0
+                s._compute_forces()
+            return np.array([s.acceleration for s in sim.sardines], float)
+        if backend == "gpu":
+            return self.gpu.compute_forces(sim._s_n, sim._s_pos, sim._s_vel, sim.sailfish,
+                                           sim._mouse_stimulus, sim.config)
+        self.assertGreaterEqual(sim._s_n, 500)
+        sim._batch_compute_sardine_forces()
+        return sim._s_acc[:sim._s_n].copy()
+
+    def _backends(self):
+        """Return the names of the versions available here."""
+        return ("single", "batch") + (("gpu",) if self.gpu is not None else ())
+
+    def _expected(self, prey, hunters, rule, near=45.0, flee=140.0, size=(1400.0, 700.0)):
+        """Return the flee accelerations (n, 2), computed pair by pair."""
+        out = np.zeros((len(prey), 2))
+        for i, (x, y, vx, vy) in enumerate(prey):
+            away = np.zeros(2)
+            for hx, hy, hvx, hvy in hunters:
+                d = np.array([x - hx, y - hy])
+                d -= np.array(size) * np.round(d / np.array(size))
+                dist = math.hypot(*d)
+                toward = (hvx * d[0] + hvy * d[1]) / dist
+                cue = {"distance": 250.0, "speed": math.hypot(hvx, hvy),
+                       "approach": toward}[rule]
+                radius = flee * math.sqrt(min(max(cue, 0.0), 250.0) / 250.0)
+                if rule == "approach":
+                    radius = min(flee, max(radius, near))
+                if dist <= radius:
+                    away += d / dist
+            if math.hypot(*away) > 1e-9:
+                push = 150.0 * away / math.hypot(*away) - [vx, vy]
+                out[i] = 20.0 * push * min(1.0, 150.0 / math.hypot(*push))
+        return out
+
+    def _crowd(self, seed=3, n=600, hunters=8, size=(1400, 700)):
+        """Return random sardines and hunters, hunters at 0 to 520 px/s."""
+        rng = np.random.default_rng(seed)
+        a = rng.uniform(0.0, 2 * math.pi, n + hunters)
+        v = np.concatenate([rng.uniform(50, 150, n), rng.uniform(0, 520, hunters)])
+        rows = np.column_stack([rng.uniform(0, size[0], n + hunters),
+                                rng.uniform(0, size[1], n + hunters),
+                                v * np.cos(a), v * np.sin(a)])
+        return rows[:n], rows[n:]
+
+    def _flees(self, rule, hunter, prey=(700.0, 350.0, 60.0, 0.0), **overrides):
+        """Return whether a single sardine flees a single hunter."""
+        sim = self._world(self._cfg(rule, **overrides), [prey], [hunter])
+        return bool(np.any(self._forces(sim, "single")))
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_defaults_and_invalid_values(self):
+        """The original rule is the default; unusable values raise an error."""
+        self.assertEqual(SimConfig().sardine_threat_rule, "distance")
+        self.assertEqual(SimConfig().radius_flee_near, 45.0)
+        for field, bad, error in (
+            ("sardine_threat_rule", "closing", ValueError),
+            ("sardine_threat_rule", "", ValueError), ("sardine_threat_rule", None, TypeError),
+            ("sardine_threat_rule", 1, TypeError), ("radius_flee_near", -1.0, ValueError),
+            ("radius_flee_near", math.nan, ValueError), ("radius_flee_near", math.inf, ValueError),
+            ("radius_flee_near", "45", TypeError), ("radius_flee_near", True, TypeError),
+        ):
+            with self.subTest(field=field, value=bad), self.assertRaises(error):
+                SimConfig(**{field: bad})
+
+    def test_saved_settings(self):
+        """Files without the new fields, with valid and with invalid ones load.
+
+        Uses a temporary file, never the real boids_overrides.json.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, rule, near in (
+                    ({"radius_flee": 120.0}, "distance", 45.0),
+                    ({"sardine_threat_rule": "speed"}, "speed", 45.0),
+                    ({"sardine_threat_rule": "approach", "radius_flee_near": 0}, "approach", 0.0),
+                    ({"sardine_threat_rule": "fear", "radius_flee_near": -3}, "distance", 45.0),
+                    ({"sardine_threat_rule": 2, "radius_flee_near": "x"}, "distance", 45.0),
+                ):
+                    with self.subTest(saved=saved):
+                        path.write_text(json.dumps(saved))
+                        cfg = SimConfig(**config_io.load_overrides())
+                        self.assertEqual((cfg.sardine_threat_rule, cfg.radius_flee_near),
+                                         (rule, near))
+                config_io.save_config(SimConfig(sardine_threat_rule="approach",
+                                                radius_flee_near=30.0))
+                cfg = SimConfig(**config_io.load_overrides())
+        self.assertEqual((cfg.sardine_threat_rule, cfg.radius_flee_near), ("approach", 30.0))
+
+    def test_menu_row(self):
+        """One menu row offers every rule, shows it in full and explains it."""
+        import config.config_menu as menu
+        rows = [r for r in menu._ROWS
+                if getattr(r, "field", None) in ("sardine_threat_rule", "radius_flee_near")]
+        self.assertEqual([r.field for r in rows], ["sardine_threat_rule"])
+        self.assertEqual(rows[0].options, ("distance", "speed", "approach"))
+        for rule in rows[0].options:
+            text = menu._row_text(rows[0], SimConfig(sardine_threat_rule=rule), False)
+            self.assertTrue(text.endswith(rule))
+            self.assertEqual(len(text), 26)
+            self.assertIn(rule + ":", menu._help_text(rows[0]))
+
+    # ── The rule itself ───────────────────────────────────────────────
+
+    def test_reference_distances(self):
+        """The distances of the plan, for one pair and for arrays of pairs."""
+        from sim.threat import notice_r2, notice_r2_pairs
+        # rule, speed of the hunter, angle between its course and the sardine, distance
+        cases = (("speed", 250, 0, 140.0), ("speed", 250, 180, 140.0), ("speed", 512.5, 90, 140.0),
+                 ("speed", 80, 0, 79.196), ("speed", 80, 90, 79.196), ("speed", 0, 0, 0.0),
+                 ("approach", 250, 0, 140.0), ("approach", 512.5, 0, 140.0),
+                 ("approach", 80, 0, 79.196), ("approach", 250, 60, 98.995),
+                 ("approach", 250, 90, 45.0), ("approach", 250, 180, 45.0),
+                 ("approach", 0, 0, 45.0), ("approach", 20, 0, 45.0))
+        for rule, v, angle, radius in cases:
+            for turn in (0.0, 1.0, 4.0):                       # any direction in the plane
+                a, b = turn + math.radians(angle), turn
+                args = v * math.cos(a), v * math.sin(a), math.cos(b), math.sin(b)
+                with self.subTest(rule=rule, v=v, angle=angle, turn=turn):
+                    one = notice_r2(rule, *args, 140.0 ** 2, 45.0 ** 2)
+                    self.assertAlmostEqual(math.sqrt(one), radius, places=3)
+                    many = notice_r2_pairs(rule, *(np.array([x]) for x in args),
+                                           140.0 ** 2, 45.0 ** 2)
+                    self.assertEqual(many.tolist(), [one])
+        self.assertEqual(notice_r2("approach", -250.0, 0.0, 1.0, 0.0, 140.0 ** 2, 0.0), 0.0)
+
+    def test_all_versions_match_the_expected_forces(self):
+        """Single, batch and graphics card agree with the second version.
+
+        600 sardines, 8 hunters of any speed and direction, some across the world edges
+        and some within reach of several hunters.
+        """
+        prey, hunters = self._crowd()
+        for rule in ("distance", "speed", "approach"):
+            for near in (45.0, 0.0, 200.0):
+                want = self._expected(prey, hunters, rule, near)
+                self.assertGreater(np.any(want, axis=1).sum(), 50)
+                sim = self._world(self._cfg(rule, radius_flee_near=near), prey, hunters)
+                for backend in self._backends():
+                    with self.subTest(rule=rule, near=near, backend=backend):
+                        np.testing.assert_allclose(self._forces(sim, backend), want,
+                                                   atol=0.5 if backend == "gpu" else 1e-6)
+
+    def test_small_world_uses_the_same_rule(self):
+        """In a world of few grid cells, sardines search on another path."""
+        prey, hunters = self._crowd(seed=5, n=60, hunters=4, size=(300, 300))
+        for rule in ("distance", "speed", "approach"):
+            cfg = self._cfg(rule, window_width=300, window_height=300)
+            want = self._expected(prey, hunters, rule, size=(300.0, 300.0))
+            sim = self._world(cfg, prey, hunters)
+            grid = sim._sailfish_grid
+            self.assertLessEqual(grid._num_cols, 2 * sim.sardines[0]._flee_span)
+            np.testing.assert_allclose(self._forces(sim, "single"), want, atol=1e-6)
+
+    def test_passing_and_departing_hunters(self):
+        """Speed counts for every course, approach only for the course to the sardine."""
+        for x, v, speed, approach in ((-130, 250, True, True), (130, 250, True, False),
+                                      (-85, 80, False, False), (-75, 80, True, True),
+                                      (75, 80, True, False), (40, 80, True, True)):
+            with self.subTest(x=x, v=v):
+                hunter = (700.0 + x, 350.0, v, 0.0)
+                self.assertEqual(self._flees("speed", hunter), speed)
+                self.assertEqual(self._flees("approach", hunter), approach)
+        beside = (700.0, 250.0, 250.0, 0.0)                    # 100 px to the side
+        self.assertTrue(self._flees("speed", beside))
+        self.assertFalse(self._flees("approach", beside))
+
+    def test_approach_across_the_world_edge(self):
+        """A hunter that leaves on the right approaches a sardine on the left."""
+        prey = (20.0, 350.0, 60.0, 0.0)
+        self.assertTrue(self._flees("approach", (1300.0, 350.0, 250.0, 0.0), prey))
+        self.assertFalse(self._flees("approach", (1300.0, 350.0, -250.0, 0.0), prey))
+
+    def test_only_the_distance_changes(self):
+        """Once noticed, flight is exactly as strong and directed as under the old rule,
+        also for two hunters at once."""
+        hunters = [(640.0, 350.0, 250.0, 0.0), (700.0, 290.0, 0.0, 250.0)]
+        prey = [(700.0, 350.0, 30.0, -50.0)]
+        old = self._forces(self._world(self._cfg(), prey, hunters), "single")
+        self.assertAlmostEqual(math.hypot(*old[0]), 3000.0, places=6)
+        for rule in self.MOTION_RULES:
+            new = self._forces(self._world(self._cfg(rule), prey, hunters), "single")
+            self.assertEqual(new.tolist(), old.tolist())
+
+    def test_unnoticed_hunter_does_not_count(self):
+        """Two opposite hunters cancel out; without the slow one the sardine flees."""
+        prey, fast = (700.0, 350.0, 0.0, 60.0), (600.0, 350.0, 250.0, 0.0)
+        slow = (800.0, 350.0, -80.0, 0.0)
+        force = {rule: self._forces(self._world(self._cfg(rule), [prey], [fast, slow]),
+                                    "single")[0] for rule in ("distance",) + self.MOTION_RULES}
+        self.assertEqual(force["distance"].tolist(), [0.0, 0.0])
+        for rule in self.MOTION_RULES:
+            self.assertGreater(force[rule][0], 2000.0)
+        # Both in one grid cell: the fast one counts, whichever is looked at first.
+        pair = [(605.0, 345.0, 80.0, 0.0), (605.0, 350.0, 250.0, 0.0)]
+        for rule in self.MOTION_RULES:
+            for hunters in (pair, pair[::-1]):
+                sim = self._world(self._cfg(rule), [prey], hunters)
+                self.assertEqual(len(sim._sailfish_grid._cells), 1)
+                got = self._forces(sim, "single")
+                np.testing.assert_allclose(got, self._expected([prey], pair, rule))
+                self.assertTrue(np.any(got))
+
+    def test_zero_distance_and_zero_speed(self):
+        """Nothing breaks when animals coincide or a hunter stands still."""
+        for rule in ("distance",) + self.MOTION_RULES:
+            prey = [(700.0, 350.0, 60.0, 0.0)] * 500
+            for hunter, flees in (((700.0, 350.0, 250.0, 0.0), False),
+                                  ((690.0, 350.0, 0.0, 0.0), rule != "speed")):
+                sim = self._world(self._cfg(rule), prey, [hunter])
+                for backend in self._backends():
+                    with self.subTest(rule=rule, hunter=hunter, backend=backend):
+                        force = self._forces(sim, backend)
+                        self.assertTrue(np.all(np.isfinite(force)))
+                        self.assertEqual(bool(np.any(force)), flees)
+
+    # ── In a running simulation ───────────────────────────────────────
+
+    def test_successful_flight_does_not_end_the_threat(self):
+        """A sardine goes on fleeing while its pursuer keeps coming straight on.
+
+        The hunter holds 250 px/s from 300 px away.  Once the sardine flees at
+        150 px/s, the gap closes at only 100 px/s; a rule using that speed would stop
+        noticing the hunter at once.
+        """
+        for rule in self.MOTION_RULES:
+            with self.subTest(rule=rule):
+                sim = self._world(self._cfg(rule), [(700.0, 350.0, 0.0, 60.0)],
+                                  [(400.0, 350.0, 250.0, 0.0)])
+                prey, fish, gaps, flees = sim.sardines[0], sim.sailfish[0], [], []
+                steer, calls = prey._steer_apply_xy, []
+                prey._steer_apply_xy = lambda *a: (calls.append(a), steer(*a))
+                for _ in range(130):
+                    to = prey.position - fish.position
+                    gaps.append(math.hypot(*to))
+                    fish.velocity[:] = 250.0 * to / gaps[-1]
+                    self._fill(sim)
+                    calls.clear()
+                    prey.update(self.DT)                       # only fleeing steers here
+                    flees.append(bool(calls))
+                    fish.position += fish.velocity * self.DT
+                    if gaps[-1] < 25.0:
+                        break
+                self.assertLess(gaps[-1], 25.0)
+                self.assertEqual(flees, [gap <= 140.0 for gap in gaps])
+
+    def test_velocity_is_the_actual_one(self):
+        """A fish that still brakes frightens by its speed, not by the speed it wants."""
+        for v, wanted, flees in ((240.0, 80.0, True), (80.0, 500.0, False)):
+            sim = self._world(self._cfg("speed"), [(700.0, 350.0, 60.0, 0.0)],
+                              [(600.0, 350.0, v, 0.0)])
+            sim.sailfish[0].max_speed = wanted
+            self.assertEqual(bool(np.any(self._forces(sim, "single"))), flees)
+
+    def test_live_change(self):
+        """A change in the menu acts on the next step, with few and many sardines."""
+        import dataclasses
+        for n in (1, 500):
+            sim = self._world(self._cfg(), [(700.0, 350.0, 60.0, 0.0)] * n,
+                              [(700.0, 250.0, 250.0, 0.0)])
+            for rule, flees in (("distance", True), ("approach", False), ("speed", True),
+                                ("approach", False), ("distance", True)):
+                sim.apply_config(dataclasses.replace(sim.config, sardine_threat_rule=rule))
+                for s in sim.sardines:
+                    s.acceleration[:] = 0.0
+                sim._batch_compute_sardine_forces()
+                with self.subTest(n=n, rule=rule):
+                    self.assertEqual(bool(np.any(sim._s_acc[:n])), flees)
+
+    def test_original_rule_ignores_the_new_minimum(self):
+        """With the default rule the minimum distance changes nothing at all."""
+        import random
+        from sim.sailfish import Sailfish
+        prey, hunters = self._crowd(n=600)
+        ends = []
+        for near in (45.0, 0.0, 500.0):
+            random.seed(1)
+            np.random.seed(1)
+            Sailfish._NEXT_ID = 0                              # its wandering depends on it
+            sim = self._world(self._cfg(radius_flee_near=near, weight_noise=0.05,
+                                        weight_cohesion=1.0), prey, hunters)
+            for _ in range(30):
+                sim.update(self.DT)
+            ends.append(np.array([s.position for s in sim.sardines]).tobytes())
+        self.assertEqual(len(set(ends)), 1)
+
+    def test_random_numbers_do_not_depend_on_the_rule(self):
+        """Every rule draws the same random numbers."""
+        import random
+        prey, hunters = self._crowd(n=600)
+        states = set()
+        for rule in ("distance",) + self.MOTION_RULES:
+            random.seed(1)
+            np.random.seed(1)
+            sim = self._world(self._cfg(rule, weight_noise=0.05, sailfish_eat_radius=0.0),
+                              prey, hunters)
+            for _ in range(10):
+                sim.update(self.DT)
+            states.add(np.random.get_state()[1].tobytes())
+        self.assertEqual(len(states), 1)
+
+    def test_mouse_predator_is_not_affected(self):
+        """The mouse frightens within its own radius under every rule."""
+        for rule in ("distance",) + self.MOTION_RULES:
+            sim = self._world(self._cfg(rule, mouse_predator_enabled=True),
+                              [(700.0, 350.0, 60.0, 0.0)] * 500, [])
+            sim.set_mouse_predator(650.0, 350.0)
+            for backend in self._backends():
+                with self.subTest(rule=rule, backend=backend):
+                    self.assertTrue(np.all(self._forces(sim, backend)[:, 0] > 0.0))
+
+
+# =============================================================================
 # Sleep prevention (utils/sleep_prevention.py)
 # =============================================================================
 

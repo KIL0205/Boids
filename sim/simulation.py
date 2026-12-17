@@ -26,6 +26,7 @@ import numpy as np
 from config.config import SimConfig
 from sim.energy import effort_cost
 from sim.spatial_hash import SpatialHash
+from sim.threat import notice_r2_pairs
 
 if TYPE_CHECKING:
     from sim.boid import Boid
@@ -1100,6 +1101,18 @@ class Simulation:
                 dy_sf[_m] += H
             d2_sf = dx_sf * dx_sf + dy_sf * dy_sf   # (N, S)
             in_flee = (d2_sf <= flee_r2) & (d2_sf > _EPS2)
+            if cfg.sardine_threat_rule != "distance" and in_flee.any():
+                # Drop the pairs in which the sailfish is too far away for its
+                # motion to be noticed (sim/threat.py).
+                i_s, i_f = np.nonzero(in_flee)
+                inv_d = 1.0 / np.sqrt(d2_sf[i_s, i_f])
+                sf_vx = np.array([sf._gvx for sf in self.sailfish], dtype=np.float64)
+                sf_vy = np.array([sf._gvy for sf in self.sailfish], dtype=np.float64)
+                in_flee[i_s, i_f] = d2_sf[i_s, i_f] <= notice_r2_pairs(
+                    cfg.sardine_threat_rule, sf_vx[i_f], sf_vy[i_f],
+                    dx_sf[i_s, i_f] * inv_d, dy_sf[i_s, i_f] * inv_d,
+                    flee_r2, cfg.radius_flee_near ** 2,
+                )
             if in_flee.any():
                 inv_d_sf = np.where(in_flee, 1.0 / np.sqrt(np.maximum(d2_sf, _EPS2)), 0.0)
                 fvx = (dx_sf * inv_d_sf).sum(axis=1)   # (N,) sum of unit away-vecs

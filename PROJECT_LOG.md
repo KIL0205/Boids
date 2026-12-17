@@ -17,6 +17,20 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-16: Optional rules for when a sardine notices a sailfish.
+  Why: a sardine fled every sailfish within 140 px at full strength, however slow it was and wherever it was going. Two alternatives can now be tested against that rule. The old rule stays the default, so default behavior is unchanged.
+  What changed:
+
+  1. **The rule** — new [sim/threat.py](sim/threat.py). `sardine_threat_rule` picks the distance within which a sailfish is noticed: `"distance"` (`radius_flee`), `"speed"` (`radius_flee * sqrt(speed / 250)`), or `"approach"` (the same root of the part of its velocity that points at the sardine, at least `radius_flee_near`). Never more than `radius_flee`. Only this distance changes; direction and strength of flight stay as they were.
+  2. **Three places** — sardine by sardine ([sim/sardine.py](sim/sardine.py)), NumPy batch ([sim/simulation.py](sim/simulation.py)), and graphics card ([sim/sardine_gpu.py](sim/sardine_gpu.py), which now also gets the velocities of the sailfish).
+  3. **Settings** — [config/config.py](config/config.py), [config/config_io.py](config/config_io.py): `sardine_threat_rule` and `radius_flee_near` (45 px, not in the menu). Bad values raise an error; in a saved file they fall back to the default.
+  4. **Menu** — [config/config_menu.py](config/config_menu.py): row "Threat rule" below "Flee radius". It works at once, also in a running simulation.
+  5. **Tests** — [tests/tests.py](tests/tests.py): `TestSardineThreat` (17 tests).
+
+  Not changed: sailfish, energy, schooling, the sardines' speed and acceleration, and the mouse predator.
+  Known effects (49 test worlds of 150 s; 3 more, seed 1682, were planned but did not fit the time budget and are left out of every comparison): with `"approach"` a lone hunter catches about 60% less than with `"distance"`, with `"speed"` about as much. With `"approach"` and `radius_flee_near = 0`, slow sated fish eat by accident; keep the minimum. The numbers in the rules are exploratory, not measured on sardines.
+  Verified: 418/418 tests. With `"distance"`, step by step identical to commit 526e109 in 4 cases (CPU and GPU); 31 of 31 planted faults found; row checked in the real window.
+
 - 2026-12-16: Swimming with momentum (rules-based sailfish).
   Why: every speed limit cut the speed within one step. After a catch or at the end of a burst a fish lost up to 300 px/s at once. Behavior should decide which speed a fish wants, physics which speed it has. Off by default, so default behavior is unchanged.
   What changed:
@@ -621,6 +635,7 @@ Workspace layout (current):
 - [sim/sardine.py](sim/sardine.py), [sim/sailfish.py](sim/sailfish.py), [sim/algae.py](sim/algae.py): entity behavior.
 - [sim/energy.py](sim/energy.py): energy account of one sailfish, and what a step costs.
 - [sim/swimming.py](sim/swimming.py): how the speed of a sailfish follows the speed it wants.
+- [sim/threat.py](sim/threat.py): how near a sailfish must come before a sardine notices it.
 - [sim/spatial_hash.py](sim/spatial_hash.py): neighbor partitioning.
 - [rendering/renderer.py](rendering/renderer.py): batch rendering, HUD, graph, sardine color pipeline.
 
@@ -642,6 +657,7 @@ Grid model:
 Sardines:
 - Flock with Reynolds rules.
 - Flee sailfish and active mouse predator.
+- `sardine_threat_rule` decides how near a sailfish must come: a fixed distance (default), or less for slow or for passing ones ([sim/threat.py](sim/threat.py)).
 - Eat algae, reproduce by `sardine_eat_threshold`, starve by `sardine_starvation_time`.
 - Track `hunger_timer`, `food_counter`, and `age` (seconds).
 

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from sim.boid import Boid
+from sim.threat import notice_r2
 from config.config import SimConfig
 from utils.vec2 import Vec2, wrap_delta
 
@@ -52,7 +53,8 @@ class Sardine(Boid):
         sardine positions.  Sailfish are never inserted into this grid.
     sailfish_grid:
         The sailfish-only spatial hash used for predator detection.  When
-        provided, sardines flee any sailfish within ``config.radius_flee``.
+        provided, sardines flee any sailfish within ``config.radius_flee``, or
+        within a shorter distance set by ``config.sardine_threat_rule``.
         Pass ``None`` (default) to disable flee behaviour — useful for
         Phase-1 tests or standalone flocking experiments.
     """
@@ -123,14 +125,15 @@ class Sardine(Boid):
 
         Order of priority (highest to lowest):
 
-        1. **Flee** — if any sailfish is within *radius_flee*, steer directly
-           away from the combined threat and suppress cohesion so the school
-           can split.  Fires even when there are no sardine neighbours.
+        1. **Flee** — if any sailfish is within *radius_flee* and near enough
+           to be noticed (sim/threat.py), steer directly away from the combined
+           threat and suppress cohesion so the school can split.  Fires even
+           when there are no sardine neighbours.
         2. **Separation** — maintain personal space.
         3. **Alignment** — match local headings (kept during flee so
            sub-groups stay coordinated while escaping).
         4. **Cohesion** — steer toward group centre.  Zeroed while fleeing;
-           resumes automatically once the sailfish exits *radius_flee*.
+           resumes automatically once no sailfish is noticed any more.
         5. **Noise** — small organic perturbation.
         """
         cfg = self._config
@@ -164,6 +167,10 @@ class Sardine(Boid):
             _sf_col_c   = int(px // _sf_cs)
             _sf_row_c   = int(py // _sf_cs)
             fvx = fvy   = 0.0
+            # Any rule but "distance" makes a sailfish noticeable from less far.
+            _rule       = cfg.sardine_threat_rule
+            _by_motion  = _rule != "distance"
+            _near_r2    = cfg.radius_flee_near ** 2
 
             if _sf_nc > 2 * _sf_span and _sf_nr > 2 * _sf_span:
                 # Fast path — no visited-set needed (same guarantee as query()).
@@ -183,6 +190,11 @@ class Sardine(Boid):
                             d2 = dx * dx + dy * dy
                             if d2 <= _flee_r2 and d2 > _EPS2:
                                 inv_d = 1.0 / math.sqrt(d2)
+                                if _by_motion and d2 > notice_r2(
+                                    _rule, sf._gvx, sf._gvy, dx * inv_d, dy * inv_d,
+                                    _flee_r2, _near_r2,
+                                ):
+                                    continue
                                 fvx += dx * inv_d
                                 fvy += dy * inv_d
             else:
@@ -197,6 +209,11 @@ class Sardine(Boid):
                     d2 = dx * dx + dy * dy
                     if d2 > _EPS2:
                         inv_d = 1.0 / math.sqrt(d2)
+                        if _by_motion and d2 > notice_r2(
+                            _rule, sf._gvx, sf._gvy, dx * inv_d, dy * inv_d,
+                            _flee_r2, _near_r2,
+                        ):
+                            continue
                         fvx += dx * inv_d
                         fvy += dy * inv_d
 
@@ -367,7 +384,7 @@ class Sardine(Boid):
 
         # ── Cohesion (suppressed while fleeing) ────────────────────────────────
         # Cohesion zeroed while fleeing — allows sub-groups to split and
-        # scatter.  Resumes automatically once the sailfish exits radius_flee.
+        # scatter.  Resumes automatically once no sailfish is noticed any more.
         if coh_count and not fleeing:
             _mag = math.sqrt(cx * cx + cy * cy)
             if _mag > 1e-9:

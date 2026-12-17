@@ -16,8 +16,8 @@ GPU receives (all float32 / uint32):
   - sorted_vel    (n, 2)   — sardine velocities in sorted order
   - cell_starts   (nc*nr,) — start index into sorted array per cell
   - cell_counts   (nc*nr,) — count of sardines per cell
-  - sailfish_pos  (S, 2)   — predator positions (up to _MAX_SAILFISH)
-  - params        96 bytes — all sim-config scalars (Params uniform struct)
+  - sailfish      (S, 4)   — predator positions and velocities (up to _MAX_SAILFISH)
+  - params        112 bytes — all sim-config scalars (Params uniform struct)
 
 GPU outputs (in sorted order):
   - out_acc (n, 2) — flocking accelerations (flee + sep + ali + coh)
@@ -42,6 +42,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from sim.threat import REFERENCE_SPEED
+
 if TYPE_CHECKING:
     from config.config import SimConfig
 
@@ -54,7 +56,7 @@ try:
 except ImportError:
     _WGPU_AVAILABLE = False
 
-# Maximum sailfish count whose positions are uploaded each frame.
+# Maximum sailfish count whose positions and velocities are uploaded each frame.
 # If actual count exceeds this, the GPU flee force is computed for only the
 # first _MAX_SAILFISH predators (remainder ignored for flee — rare edge case).
 _MAX_SAILFISH: int = 32
@@ -62,8 +64,14 @@ _MAX_SAILFISH: int = 32
 # Workgroup size — must match @workgroup_size in WGSL.
 _WORKGROUP_SIZE: int = 64
 
-# Params uniform buffer size (96 bytes = 24 × 4, multiple of 16 ✓).
-_PARAMS_SIZE: int = 96
+# Values per sailfish in its buffer: x, y, vx, vy.
+_SAILFISH_VALUES: int = 4
+
+# Number the shader uses for each ``sardine_threat_rule``.
+_THREAT_RULE_IDS: dict[str, int] = {"distance": 0, "speed": 1, "approach": 2}
+
+# Params uniform buffer size (112 bytes = 28 × 4, multiple of 16 ✓).
+_PARAMS_SIZE: int = 112
 
 # ── WGSL compute shader ───────────────────────────────────────────────────────
 _WGSL: str = r"""
@@ -103,14 +111,19 @@ struct Params {
     mouse_r2:        f32,   // mouse predator radius²
     mouse_flee_w:    f32,   // mouse flee weight multiplier
     mouse_active:    u32,   // 1 = mouse predator active, 0 = inactive
-    _pad:            u32,   // padding to reach 96-byte multiple-of-16 size
+    threat_rule:     u32,   // 0 = distance, 1 = speed, 2 = approach (sim/threat.py)
+    // --- offset 96: 2 x f32 + 2 x u32 (16 bytes) ---
+    near_r2:         f32,   // radius_flee_near², used by the approach rule
+    threat_speed:    f32,   // speed at which a sailfish is noticed at the full radius
+    _pad0:           u32,   // padding to reach a multiple of 16 bytes
+    _pad1:           u32,
 };
 
 @group(0) @binding(0) var<storage, read>       pos_buf:     array<f32>; // (n*2): x,y interleaved
 @group(0) @binding(1) var<storage, read>       vel_buf:     array<f32>; // (n*2): vx,vy interleaved
 @group(0) @binding(2) var<storage, read>       cell_starts: array<u32>; // (nc*nr)
 @group(0) @binding(3) var<storage, read>       cell_counts: array<u32>; // (nc*nr)
-@group(0) @binding(4) var<storage, read>       sf_pos_buf:  array<f32>; // (n_sailfish*2)
+@group(0) @binding(4) var<storage, read>       sf_buf:      array<f32>; // (n_sailfish*4): x,y,vx,vy
 @group(0) @binding(5) var<uniform>             params:      Params;
 @group(0) @binding(6) var<storage, read_write> out_acc:     array<f32>; // (n*2): ax,ay interleaved
 
@@ -142,8 +155,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var flee_y: f32 = 0.0;
         var any_flee: bool = false;
         for (var s = 0u; s < params.n_sailfish; s++) {
-            let sf_x = sf_pos_buf[s * 2u];
-            let sf_y = sf_pos_buf[s * 2u + 1u];
+            let sf_x = sf_buf[s * 4u];
+            let sf_y = sf_buf[s * 4u + 1u];
             var dx = my_x - sf_x;
             var dy = my_y - sf_y;
             // Toroidal correction
@@ -154,6 +167,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let d2 = dx * dx + dy * dy;
             if d2 > EPS2 && d2 <= params.flee_r2 {
                 let inv_d = 1.0 / sqrt(max(d2, EPS2));
+                // Rules that look at the sailfish's motion: noticed from less far.
+                if params.threat_rule != 0u {
+                    let sf_vx = sf_buf[s * 4u + 2u];
+                    let sf_vy = sf_buf[s * 4u + 3u];
+                    var notice_r2: f32;
+                    if params.threat_rule == 1u {
+                        let v = sqrt(sf_vx * sf_vx + sf_vy * sf_vy);
+                        notice_r2 = params.flee_r2 * min(1.0, v / params.threat_speed);
+                    } else {
+                        let toward = (sf_vx * dx + sf_vy * dy) * inv_d;
+                        notice_r2 = max(params.near_r2, params.flee_r2
+                                        * min(1.0, max(0.0, toward) / params.threat_speed));
+                    }
+                    if d2 > notice_r2 { continue; }
+                }
                 flee_x += dx * inv_d;
                 flee_y += dy * inv_d;
                 any_flee = true;
@@ -322,9 +350,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 """
 
 # Params struct format for struct.pack (little-endian, no implicit padding).
-# 24 fields × 4 bytes = 96 bytes = 6 × 16 → valid WGSL uniform alignment.
+# 28 fields × 4 bytes = 112 bytes = 7 × 16 → valid WGSL uniform alignment.
 # Field order MUST match the WGSL Params struct exactly.
-_PARAMS_FMT: str = "<4I4f4f4ffI2f2fII"
+_PARAMS_FMT: str = "<4I4f4f4ffI2f2fII2f2I"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -375,8 +403,8 @@ class SardineGPUBackend:
         )
 
         # Fixed-size buffers (not resized as sardine count changes).
-        self._sf_pos_buf = dev.create_buffer(
-            size=_MAX_SAILFISH * 2 * 4,
+        self._sf_buf = dev.create_buffer(
+            size=_MAX_SAILFISH * _SAILFISH_VALUES * 4,
             usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST,
         )
         self._params_buf = dev.create_buffer(
@@ -447,9 +475,9 @@ class SardineGPUBackend:
                                              "offset": 0, "size": sz_cells}},
                 {"binding": 3, "resource": {"buffer": self._cell_counts_buf,
                                              "offset": 0, "size": sz_cells}},
-                {"binding": 4, "resource": {"buffer": self._sf_pos_buf,
+                {"binding": 4, "resource": {"buffer": self._sf_buf,
                                              "offset": 0,
-                                             "size": _MAX_SAILFISH * 2 * 4}},
+                                             "size": _MAX_SAILFISH * _SAILFISH_VALUES * 4}},
                 {"binding": 5, "resource": {"buffer": self._params_buf,
                                              "offset": 0, "size": _PARAMS_SIZE}},
                 {"binding": 6, "resource": {"buffer": self._out_buf,
@@ -506,6 +534,7 @@ class SardineGPUBackend:
         n_sailfish: int,
         mouse_x: float, mouse_y: float, mouse_r2: float,
         mouse_flee_w: float, mouse_active: int,
+        threat_rule: int, near_r2: float,
     ) -> bytes:
         return struct.pack(
             _PARAMS_FMT,
@@ -520,7 +549,9 @@ class SardineGPUBackend:
             # offset 64: f32, u32, f32, f32
             w_flee, n_sailfish, mouse_x, mouse_y,
             # offset 80: f32, f32, u32, u32
-            mouse_r2, mouse_flee_w, mouse_active, 0,  # 0 = _pad
+            mouse_r2, mouse_flee_w, mouse_active, threat_rule,
+            # offset 96: f32, f32, u32, u32
+            near_r2, REFERENCE_SPEED, 0, 0,  # 0, 0 = _pad0, _pad1
         )
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -568,12 +599,11 @@ class SardineGPUBackend:
         sorted_pos = pos[sorted_idxs].astype(np.float32)   # (n, 2) C-contiguous
         sorted_vel = vel[sorted_idxs].astype(np.float32)   # (n, 2) C-contiguous
 
-        # ── Pack sailfish positions ────────────────────────────────────────
+        # ── Pack sailfish positions and velocities ─────────────────────────
         n_sf   = min(len(sailfish_list), _MAX_SAILFISH)
-        sf_arr = np.empty(n_sf * 2, dtype=np.float32)
+        sf_arr = np.empty((n_sf, _SAILFISH_VALUES), dtype=np.float32)
         for si, sf in enumerate(sailfish_list[:n_sf]):
-            sf_arr[si * 2]     = float(sf._gx)
-            sf_arr[si * 2 + 1] = float(sf._gy)
+            sf_arr[si] = sf._gx, sf._gy, sf._gvx, sf._gvy
 
         # ── Determine mouse predator state ────────────────────────────────
         ms = mouse_stimulus
@@ -611,6 +641,8 @@ class SardineGPUBackend:
             mouse_x=mouse_x, mouse_y=mouse_y,
             mouse_r2=mouse_r2, mouse_flee_w=mouse_flee_w,
             mouse_active=mouse_active,
+            threat_rule=_THREAT_RULE_IDS[cfg.sardine_threat_rule],
+            near_r2=float(cfg.radius_flee_near) ** 2,
         )
 
         # ── Upload to GPU ─────────────────────────────────────────────────
@@ -620,7 +652,7 @@ class SardineGPUBackend:
         q.write_buffer(self._cell_starts_buf, 0, self._cpu_cell_starts[:total_cells])
         q.write_buffer(self._cell_counts_buf, 0, self._cpu_cell_counts[:total_cells])
         if n_sf > 0:
-            q.write_buffer(self._sf_pos_buf, 0, sf_arr)
+            q.write_buffer(self._sf_buf, 0, sf_arr)
         q.write_buffer(self._params_buf, 0, params_bytes)
 
         # ── Dispatch compute shader ───────────────────────────────────────

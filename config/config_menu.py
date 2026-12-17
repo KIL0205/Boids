@@ -29,6 +29,7 @@ import pyglet.shapes
 import pyglet.text
 import pyglet.window.key as Key
 
+from config.config import SARDINE_THREAT_RULES
 from config.config_io import save_config
 
 if TYPE_CHECKING:
@@ -114,6 +115,7 @@ class _CycleItem:
     label:   str            # display label (max 16 chars)
     field:   str            # SimConfig attribute name (must be str)
     options: tuple[str, ...]  # ordered cycle list (non-empty)
+    help_text: str = ""      # shown below the panel while the row is selected
 
 
 @dataclasses.dataclass(frozen=True)
@@ -159,6 +161,10 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     # Flee / predator avoidance
     _MenuItem("Flee weight",     "weight_flee",              0.5,   5.0,   0.0,   30.0),
     _MenuItem("Flee radius",     "radius_flee",              5.0,  50.0,  20.0,  300.0),
+    _CycleItem("Threat rule",    "sardine_threat_rule", SARDINE_THREAT_RULES,
+               help_text="When sardines notice a sailfish within Flee radius. "
+                         "distance: always. Experimental: speed: slow fish only "
+                         "when nearer; approach: only motion towards them counts."),
     # Color
     _CycleItem("Color driver",   "sardine_color_driver", ("velocity", "age")),
     _CycleItem("Color palette",  "sardine_color_palette",
@@ -417,7 +423,7 @@ def _help_text(item: "_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRo
     """Return the explanation of a row, or "" when it has none.
 
     Args:
-        item: Any menu row.  Numeric and on/off rows can carry an explanation.
+        item: Any menu row.  Every row with a setting can carry an explanation.
 
     Returns:
         The text for the box below the panel.  The function has no side effects.
