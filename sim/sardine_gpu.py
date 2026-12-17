@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from sim.threat import REFERENCE_SPEED
+from sim.threat import MIN_COURSE_SPEED, ON_COURSE, REFERENCE_SPEED
 
 if TYPE_CHECKING:
     from config.config import SimConfig
@@ -74,7 +74,11 @@ _THREAT_RULE_IDS: dict[str, int] = {"distance": 0, "speed": 1, "approach": 2}
 _PARAMS_SIZE: int = 112
 
 # ── WGSL compute shader ───────────────────────────────────────────────────────
-_WGSL: str = r"""
+# The two limits come from sim/threat.py, so that every version of the rule uses the same.
+_WGSL: str = f"""
+const MIN_COURSE_SPEED: f32 = {MIN_COURSE_SPEED};
+const ON_COURSE:        f32 = {ON_COURSE};
+""" + r"""
 // Sardine flocking forces — WebGPU compute shader.
 //
 // Each invocation handles one sardine (by sorted spatial-hash index).
@@ -112,11 +116,11 @@ struct Params {
     mouse_flee_w:    f32,   // mouse flee weight multiplier
     mouse_active:    u32,   // 1 = mouse predator active, 0 = inactive
     threat_rule:     u32,   // 0 = distance, 1 = speed, 2 = approach (sim/threat.py)
-    // --- offset 96: 2 x f32 + 2 x u32 (16 bytes) ---
+    // --- offset 96: 4 x f32 (16 bytes) ---
     near_r2:         f32,   // radius_flee_near², used by the approach rule
     threat_speed:    f32,   // speed at which a sailfish is noticed at the full radius
-    _pad0:           u32,   // padding to reach a multiple of 16 bytes
-    _pad1:           u32,
+    escape_cos:      f32,   // cosine and sine of sardine_escape_angle;
+    escape_sin:      f32,   //   sine 0 = flee straight away (sim/threat.py)
 };
 
 @group(0) @binding(0) var<storage, read>       pos_buf:     array<f32>; // (n*2): x,y interleaved
@@ -129,6 +133,23 @@ struct Params {
 
 const EPS:  f32 = 1e-9;
 const EPS2: f32 = 1e-18;
+
+// Same as turn_escape() in sim/threat.py: u = unit vector from the sailfish to the sardine,
+// v = velocity of the sailfish, own = velocity of the sardine.
+fn turn_escape(u: vec2<f32>, v: vec2<f32>, own: vec2<f32>) -> vec2<f32> {
+    let speed = sqrt(v.x * v.x + v.y * v.y);
+    if speed < MIN_COURSE_SPEED { return u; }
+    let h = v / speed;
+    if h.x * u.x + h.y * u.y <= -params.escape_cos { return -h; }
+    var side = h.x * u.y - h.y * u.x;
+    if abs(side) <= ON_COURSE {
+        side = h.x * own.y - h.y * own.x;
+        if abs(side) <= ON_COURSE { return u; }
+    }
+    let c = params.escape_cos;
+    let s = select(-params.escape_sin, params.escape_sin, side > 0.0);
+    return vec2<f32>(c * u.x - s * u.y, s * u.x + c * u.y);
+}
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -182,8 +203,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                     if d2 > notice_r2 { continue; }
                 }
-                flee_x += dx * inv_d;
-                flee_y += dy * inv_d;
+                if params.escape_sin > 0.0 {
+                    let e = turn_escape(vec2<f32>(dx, dy) * inv_d,
+                                        vec2<f32>(sf_buf[s * 4u + 2u], sf_buf[s * 4u + 3u]),
+                                        vec2<f32>(my_vx, my_vy));
+                    flee_x += e.x;
+                    flee_y += e.y;
+                } else {
+                    flee_x += dx * inv_d;
+                    flee_y += dy * inv_d;
+                }
                 any_flee = true;
             }
         }
@@ -352,7 +381,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 # Params struct format for struct.pack (little-endian, no implicit padding).
 # 28 fields × 4 bytes = 112 bytes = 7 × 16 → valid WGSL uniform alignment.
 # Field order MUST match the WGSL Params struct exactly.
-_PARAMS_FMT: str = "<4I4f4f4ffI2f2fII2f2I"
+_PARAMS_FMT: str = "<4I4f4f4ffI2f2fII4f"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -534,7 +563,7 @@ class SardineGPUBackend:
         n_sailfish: int,
         mouse_x: float, mouse_y: float, mouse_r2: float,
         mouse_flee_w: float, mouse_active: int,
-        threat_rule: int, near_r2: float,
+        threat_rule: int, near_r2: float, escape_angle: float,
     ) -> bytes:
         return struct.pack(
             _PARAMS_FMT,
@@ -550,8 +579,8 @@ class SardineGPUBackend:
             w_flee, n_sailfish, mouse_x, mouse_y,
             # offset 80: f32, f32, u32, u32
             mouse_r2, mouse_flee_w, mouse_active, threat_rule,
-            # offset 96: f32, f32, u32, u32
-            near_r2, REFERENCE_SPEED, 0, 0,  # 0, 0 = _pad0, _pad1
+            # offset 96: 4 × f32
+            near_r2, REFERENCE_SPEED, math.cos(escape_angle), math.sin(escape_angle),
         )
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -643,6 +672,7 @@ class SardineGPUBackend:
             mouse_active=mouse_active,
             threat_rule=_THREAT_RULE_IDS[cfg.sardine_threat_rule],
             near_r2=float(cfg.radius_flee_near) ** 2,
+            escape_angle=math.radians(cfg.sardine_escape_angle),
         )
 
         # ── Upload to GPU ─────────────────────────────────────────────────

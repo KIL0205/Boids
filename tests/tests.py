@@ -8394,18 +8394,17 @@ class TestSardineGPUBackend(unittest.TestCase):
 
 
 # =============================================================================
-# How sardines notice sailfish (sim/threat.py)
+# How sardines notice sailfish and which way they flee (sim/threat.py)
 # =============================================================================
 
-class TestSardineThreat(unittest.TestCase):
-    """Check at which distance a sardine notices a sailfish under each threat rule.
+class _FleeingSardines(unittest.TestCase):
+    """Shared helpers: an empty sea in which sardines only flee.  Contains no tests.
 
     The expected forces come from ``_expected()``, a second version of the rules written
     for these tests.  Flight distance 140 px, minimum distance 45 px, flee weight 20.
     """
 
     DT = 1 / 60
-    MOTION_RULES = ("speed", "approach")
 
     @classmethod
     def setUpClass(cls):
@@ -8482,7 +8481,29 @@ class TestSardineThreat(unittest.TestCase):
         """Return the names of the versions available here."""
         return ("single", "batch") + (("gpu",) if self.gpu is not None else ())
 
-    def _expected(self, prey, hunters, rule, near=45.0, flee=140.0, size=(1400.0, 700.0)):
+    def _turned(self, away, course, own, angle):
+        """Turn the unit vector *away* by *angle* degrees, worked out with angles.
+
+        Args:
+            away: From the sailfish to the sardine.
+            course, own: Velocities of the sailfish and of the sardine.
+            angle: ``sardine_escape_angle``.
+        """
+        if angle == 0.0 or math.hypot(*course) < 1.0:
+            return away
+        heading = math.atan2(course[1], course[0])
+        side = math.degrees(math.atan2(away[1], away[0]) - heading)
+        side = (side + 180.0) % 360.0 - 180.0
+        if abs(side) < 0.05:                                   # dead ahead
+            sideways = math.cos(heading) * own[1] - math.sin(heading) * own[0]
+            if abs(sideways) < 1e-3:
+                return away
+            side = math.copysign(1e-9, sideways)
+        new = heading + math.radians(math.copysign(min(abs(side) + angle, 180.0), side))
+        return np.array([math.cos(new), math.sin(new)])
+
+    def _expected(self, prey, hunters, rule, near=45.0, flee=140.0, size=(1400.0, 700.0),
+                  angle=0.0):
         """Return the flee accelerations (n, 2), computed pair by pair."""
         out = np.zeros((len(prey), 2))
         for i, (x, y, vx, vy) in enumerate(prey):
@@ -8498,7 +8519,7 @@ class TestSardineThreat(unittest.TestCase):
                 if rule == "approach":
                     radius = min(flee, max(radius, near))
                 if dist <= radius:
-                    away += d / dist
+                    away += self._turned(d / dist, (hvx, hvy), (vx, vy), angle)
             if math.hypot(*away) > 1e-9:
                 push = 150.0 * away / math.hypot(*away) - [vx, vy]
                 out[i] = 20.0 * push * min(1.0, 150.0 / math.hypot(*push))
@@ -8513,6 +8534,12 @@ class TestSardineThreat(unittest.TestCase):
                                 rng.uniform(0, size[1], n + hunters),
                                 v * np.cos(a), v * np.sin(a)])
         return rows[:n], rows[n:]
+
+
+class TestSardineThreat(_FleeingSardines):
+    """Check at which distance a sardine notices a sailfish under each threat rule."""
+
+    MOTION_RULES = ("speed", "approach")
 
     def _flees(self, rule, hunter, prey=(700.0, 350.0, 60.0, 0.0), **overrides):
         """Return whether a single sardine flees a single hunter."""
@@ -8786,6 +8813,359 @@ class TestSardineThreat(unittest.TestCase):
             for backend in self._backends():
                 with self.subTest(rule=rule, backend=backend):
                     self.assertTrue(np.all(self._forces(sim, backend)[:, 0] > 0.0))
+
+
+class TestSardineEscapeAngle(_FleeingSardines):
+    """Check which way a sardine flees when ``sardine_escape_angle`` is above 0."""
+
+    def _one(self, theta, angle, heading=0.0, speed=250.0, own=(0.0, 0.0)):
+        """Return the escape direction for one pair, as degrees off the hunter's course.
+
+        Args:
+            theta: Where the sardine is, in degrees off the course of the hunter;
+                positive on the side of increasing angles.
+            angle: Escape angle (degrees).
+            heading: Course of the hunter (degrees).
+            speed: Speed of the hunter (px/s).
+            own: Velocity of the sardine (px/s).
+
+        Checks on the way that the result has length 1 and that the NumPy version agrees.
+        """
+        from sim.threat import turn_escape, turn_escape_pairs
+        h, u, a = (math.radians(x) for x in (heading, heading + theta, angle))
+        args = (math.cos(u), math.sin(u), speed * math.cos(h), speed * math.sin(h), *own)
+        x, y = turn_escape(*args, math.cos(a), math.sin(a))
+        many = turn_escape_pairs(*(np.array([v]) for v in args), math.cos(a), math.sin(a))
+        self.assertAlmostEqual(many[0][0], x, places=12)
+        self.assertAlmostEqual(many[1][0], y, places=12)
+        self.assertAlmostEqual(math.hypot(x, y), 1.0, places=12)
+        return (math.degrees(math.atan2(y, x)) - heading + 180.0) % 360.0 - 180.0
+
+    def _run(self, prey, hunter, angle, steps, steer=None, **overrides):
+        """Let one sardine flee one hunter.
+
+        Args:
+            prey, hunter: (x, y, vx, vy) at the start.
+            angle: Escape angle (degrees).
+            steps: Number of steps of 1/60 s.
+            steer: Function (hunter velocity, vector to the sardine) -> new velocity;
+                None keeps the hunter's course.
+
+        Returns:
+            Array (steps, 8): sardine x, y, vx, vy and hunter x, y, vx, vy before each step.
+        """
+        sim = self._world(self._cfg(sardine_escape_angle=angle, **overrides), [prey], [hunter])
+        s, f, rows = sim.sardines[0], sim.sailfish[0], []
+        for _ in range(steps):
+            if steer is not None:
+                f.velocity[:] = steer(f.velocity.copy(), s.position - f.position)
+            self._fill(sim)
+            rows.append([*s.position, *s.velocity, *f.position, *f.velocity])
+            s.update(self.DT)
+            f.position += f.velocity * self.DT
+        return np.array(rows)
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_default_and_invalid_values(self):
+        """Off by default; unusable values raise an error."""
+        self.assertEqual(SimConfig().sardine_escape_angle, 0.0)
+        for good in (0, 30, 30.0, 90.0):
+            self.assertEqual(SimConfig(sardine_escape_angle=good).sardine_escape_angle, good)
+        for bad, error in ((-1.0, ValueError), (90.5, ValueError), (math.nan, ValueError),
+                           (math.inf, ValueError), ("30", TypeError), (True, TypeError),
+                           (None, TypeError)):
+            with self.subTest(value=bad), self.assertRaises(error):
+                SimConfig(sardine_escape_angle=bad)
+
+    def test_saved_settings(self):
+        """Files without the field, with a valid and with invalid values load.
+
+        Uses a temporary file, never the real boids_overrides.json.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, angle in (({"radius_flee": 120.0}, 0.0),
+                                     ({"sardine_escape_angle": 30}, 30.0),
+                                     ({"sardine_escape_angle": 120.0}, 0.0),
+                                     ({"sardine_escape_angle": "left"}, 0.0)):
+                    with self.subTest(saved=saved):
+                        path.write_text(json.dumps(saved))
+                        cfg = SimConfig(**config_io.load_overrides())
+                        self.assertEqual(cfg.sardine_escape_angle, angle)
+                config_io.save_config(SimConfig(sardine_escape_angle=30.0))
+                self.assertEqual(config_io.load_overrides()["sardine_escape_angle"], 30.0)
+
+    def test_menu_row(self):
+        """One explained menu row, whose range is the allowed one."""
+        import config.config_menu as menu
+        rows = [r for r in menu._ROWS if getattr(r, "field", None) == "sardine_escape_angle"]
+        self.assertEqual(len(rows), 1)
+        self.assertLessEqual(len(rows[0].label), 16)
+        self.assertEqual((rows[0].min_val, rows[0].max_val), (0.0, 90.0))
+        self.assertIn("At 0 they flee straight away", menu._help_text(rows[0]))
+
+    # ── The rule itself ───────────────────────────────────────────────
+
+    def test_turned_by_the_angle_away_from_the_course(self):
+        """The angle to the hunter's course grows by the escape angle, at most to 180."""
+        # angle, where the sardine is, where it flees
+        cases = ((30, 5, 35), (30, 45, 75), (30, 90, 120), (30, 120, 150), (30, 149, 179),
+                 (30, 150, 180), (30, 165, 180), (30, 180, 180), (60, 45, 105),
+                 (60, 130, 180), (90, 1, 91), (90, 89, 179), (90, 91, 180), (1, 178, 179))
+        for angle, theta, want in cases:
+            for heading in (0.0, 73.0, 200.0, 359.0):
+                for side in (1, -1):                           # mirror images
+                    with self.subTest(angle=angle, theta=side * theta, heading=heading):
+                        got = self._one(side * theta, angle, heading)
+                        if want == 180:
+                            self.assertAlmostEqual(abs(got), 180.0, places=5)
+                        else:
+                            self.assertAlmostEqual(got, side * want, places=5)
+
+    def test_never_sent_across_the_course(self):
+        """For any pair the sardine stays on its side, and the turn is never too large."""
+        rng = np.random.default_rng(1)
+        for theta, angle, heading, speed in zip(
+                rng.uniform(-179.9, 179.9, 3000), rng.uniform(0.1, 90.0, 3000),
+                rng.uniform(0, 360, 3000), rng.uniform(80, 520, 3000)):
+            if abs(theta) < 0.1:
+                continue
+            got = self._one(theta, angle, heading, speed, own=rng.uniform(-150, 150, 2))
+            self.assertAlmostEqual(abs(got), min(abs(theta) + angle, 180.0), places=5)
+            if abs(got) < 179.999:
+                self.assertEqual(got > 0, theta > 0)
+
+    def test_dead_ahead_the_own_motion_decides(self):
+        """No side is preferred; without sideways motion the sardine flees straight on."""
+        for heading in (0.0, 90.0, 217.0):
+            h = math.radians(heading)
+            along, left = (math.cos(h), math.sin(h)), (-math.sin(h), math.cos(h))
+            for sideways, want in ((60.0, 30.0), (0.5, 30.0), (0.0, 0.0), (-0.5, -30.0),
+                                   (-60.0, -30.0)):
+                for forward in (-100.0, 0.0, 100.0):
+                    own = [forward * along[k] + sideways * left[k] for k in (0, 1)]
+                    with self.subTest(heading=heading, sideways=sideways, forward=forward):
+                        self.assertAlmostEqual(self._one(0.0, 30.0, heading, own=own), want,
+                                               places=5)
+        # A little off the course, the position decides, whatever the sardine does.
+        self.assertAlmostEqual(self._one(0.5, 30.0, own=(0.0, -150.0)), 30.5, places=5)
+
+    def test_no_jump_behind_the_hunter(self):
+        """Crossing the wake changes the escape direction only a little."""
+        before, after = self._one(179.99, 30.0), self._one(-179.99, 30.0)
+        self.assertLess(abs((before - after + 180.0) % 360.0 - 180.0), 0.1)
+        for theta in np.arange(100.0, 180.0, 0.5):             # and it changes evenly
+            step = abs(self._one(theta + 0.5, 30.0)) - abs(self._one(theta, 30.0))
+            self.assertTrue(-1e-6 <= step <= 0.5 + 1e-6)
+
+    def test_hunter_without_a_course(self):
+        """Nothing is turned for a hunter that stands still, and nothing breaks."""
+        for speed, want in ((0.0, 45.0), (0.5, 45.0), (2.0, 75.0)):
+            self.assertAlmostEqual(self._one(45.0, 30.0, speed=speed), want, places=5)
+
+    def test_all_versions_match_the_expected_forces(self):
+        """Single, batch and graphics card agree with the second version.
+
+        600 sardines, 8 hunters of any speed and direction, some across the world edges
+        and some within reach of several hunters.
+        """
+        prey, hunters = self._crowd()
+        for rule in ("distance", "speed", "approach"):
+            straight = self._expected(prey, hunters, rule)
+            for angle in (30.0, 90.0):
+                want = self._expected(prey, hunters, rule, angle=angle)
+                self.assertGreater((np.abs(want - straight).max(axis=1) > 100.0).sum(), 30)
+                sim = self._world(self._cfg(rule, sardine_escape_angle=angle), prey, hunters)
+                for backend in self._backends():
+                    with self.subTest(rule=rule, angle=angle, backend=backend):
+                        np.testing.assert_allclose(self._forces(sim, backend), want,
+                                                   atol=0.5 if backend == "gpu" else 1e-6)
+
+    def test_dead_ahead_and_behind_in_all_versions(self):
+        """The special cases agree, too: on the course, behind, and a still hunter."""
+        own = [(0.0, 60.0), (0.0, -60.0), (90.0, 0.0), (90.0, 40.0)]
+        for hunter in ((600.0, 350.0, 250.0, 0.0), (800.0, 350.0, 250.0, 0.0),
+                       (600.0, 350.0, 0.0, 0.0), (700.0, 450.0, 0.0, -90.0)):
+            prey = [(700.0, 350.0, *v) for v in own] * 125
+            want = self._expected(prey, [hunter], "distance", angle=30.0)
+            self.assertTrue(np.all(np.any(want, axis=1)))
+            sim = self._world(self._cfg(sardine_escape_angle=30.0), prey, [hunter])
+            for backend in self._backends():
+                with self.subTest(hunter=hunter, backend=backend):
+                    np.testing.assert_allclose(self._forces(sim, backend), want,
+                                               atol=0.5 if backend == "gpu" else 1e-6)
+
+    def test_small_world_uses_the_same_rule(self):
+        """In a world of few grid cells, sardines search on another path."""
+        prey, hunters = self._crowd(seed=5, n=60, hunters=4, size=(300, 300))
+        cfg = self._cfg("speed", window_width=300, window_height=300, sardine_escape_angle=30.0)
+        sim = self._world(cfg, prey, hunters)
+        self.assertLessEqual(sim._sailfish_grid._num_cols, 2 * sim.sardines[0]._flee_span)
+        np.testing.assert_allclose(
+            self._forces(sim, "single"),
+            self._expected(prey, hunters, "speed", size=(300.0, 300.0), angle=30.0), atol=1e-6)
+
+    def test_across_the_world_edge(self):
+        """Moving the whole scene across an edge changes nothing."""
+        want = None
+        for x, y in ((700.0, 350.0), (30.0, 350.0), (1399.0, 350.0), (700.0, 5.0), (20.0, 690.0)):
+            hunter = ((x - 80.0) % 1400.0, (y - 30.0) % 700.0, 240.0, 20.0)
+            sim = self._world(self._cfg(sardine_escape_angle=30.0), [(x, y, 60.0, 0.0)], [hunter])
+            got = self._forces(sim, "single")
+            want = got if want is None else want
+            np.testing.assert_allclose(got, want, atol=1e-6)
+
+    def test_only_the_direction_changes(self):
+        """Who flees, and how strongly, is the same as without the angle."""
+        prey, hunters = self._crowd(hunters=1, seed=8)
+        prey[:, 2:] = 0.0                                      # then strength = full force
+        for rule in ("distance", "speed", "approach"):
+            for hunter in ([700.0, 350.0, 250.0, 0.0], [700.0, 350.0, -60.0, 90.0]):
+                force = [self._forces(self._world(
+                    self._cfg(rule, sardine_escape_angle=a), prey, [hunter]), "batch")
+                    for a in (0.0, 30.0)]
+                size = [np.hypot(*f.T) for f in force]
+                self.assertGreater((size[0] > 0).sum(), 5)
+                np.testing.assert_allclose(size[1], size[0], atol=1e-6)
+                self.assertGreater(np.abs(force[1] - force[0]).max(), 500.0)
+
+    # ── Several hunters ───────────────────────────────────────────────
+
+    def test_each_hunter_is_turned_before_adding(self):
+        """Two hunters on different courses: not the same as turning the sum."""
+        own, prey = (0.0, 0.0), (700.0, 350.0)
+        hunters = [(620.0, 340.0, 250.0, 0.0), (690.0, 270.0, 0.0, 250.0)]
+        sim = self._world(self._cfg(sardine_escape_angle=30.0), [(*prey, *own)], hunters)
+        got = self._forces(sim, "single")[0]
+        each = np.zeros(2)
+        for hx, hy, vx, vy in hunters:
+            d = np.array([prey[0] - hx, prey[1] - hy])
+            each += self._turned(d / math.hypot(*d), (vx, vy), own, 30.0)
+        np.testing.assert_allclose(got, 3000.0 * each / math.hypot(*each), atol=1e-6)
+        sides = [(prey[0] - hx) * vy - (prey[1] - hy) * vx for hx, hy, vx, vy in hunters]
+        self.assertLess(sides[0] * sides[1], 0.0)              # turned in opposite senses
+
+    def test_opposite_and_parallel_hunters(self):
+        """Between two hunters a sardine leaves sideways, or back between them."""
+        def flee(hunters, own=(0.0, 60.0), angle=30.0):
+            sim = self._world(self._cfg(sardine_escape_angle=angle), [(700.0, 350.0, *own)],
+                              hunters)
+            return self._forces(sim, "single")[0]
+        # Towards each other: straight flight cancels out, turned flight leads sideways.
+        facing = [(600.0, 350.0, 250.0, 0.0), (800.0, 350.0, -250.0, 0.0)]
+        self.assertEqual(flee(facing, angle=0.0).tolist(), [0.0, 0.0])
+        self.assertGreater(flee(facing)[1], 1000.0)
+        self.assertLess(flee(facing, own=(0.0, -60.0))[1], -1000.0)
+        self.assertEqual(flee(facing, own=(0.0, 0.0)).tolist(), [0.0, 0.0])
+        # Side by side on one course, sardine between them: the sideways parts cancel.
+        for ahead, sign in ((100.0, 1), (10.0, -1)):           # far ahead on, level back
+            abreast = [(700.0 - ahead, 350.0 + y, 250.0, 0.0) for y in (-60.0, 60.0)]
+            force = flee(abreast, own=(0.0, 0.0))
+            self.assertAlmostEqual(force[0], sign * 3000.0, places=5)
+            self.assertAlmostEqual(force[1], 0.0, places=5)
+
+    # ── In a running simulation ───────────────────────────────────────
+
+    def test_off_never_touches_the_direction(self):
+        """With 0 degrees the new functions are not even called."""
+        import unittest.mock
+        prey, hunters = self._crowd()
+        sim = self._world(self._cfg(), prey, hunters)
+        with unittest.mock.patch("sim.sardine.turn_escape", side_effect=AssertionError), \
+                unittest.mock.patch("sim.simulation.turn_escape_pairs", side_effect=AssertionError):
+            for backend in self._backends():
+                self.assertTrue(np.any(self._forces(sim, backend)))
+
+    def test_side_is_kept_when_a_hunter_passes(self):
+        """A sardine near the path of a passing hunter never crosses its course."""
+        for y in (1.0, 5.0, 20.0, 40.0):
+            for side in (1, -1):
+                for angle in (30.0, 90.0):
+                    r = self._run((700.0, 350.0 + side * y, 60.0, 0.0),
+                                  (560.0, 350.0, 260.0, 0.0), angle, 110)
+                    off = side * (r[:, 1] - r[:, 5])
+                    with self.subTest(y=y, side=side, angle=angle):
+                        self.assertGreater(off.min(), 0.0)
+                        self.assertTrue(np.all(np.diff(off) > -1e-9))
+                        self.assertGreater(r[-1, 4], r[-1, 0])  # the hunter has passed
+
+    def test_side_is_kept_in_the_wake(self):
+        """A sardine behind a departing hunter swims a steady course."""
+        for y in (0.0, 0.01, 1.0, 10.0):
+            r = self._run((620.0, 350.0 + y, 0.0, 0.0), (700.0, 350.0, 80.0, 0.0), 30.0, 40)
+            self.assertTrue(np.all(r[:, 1] >= 350.0 + y - 1e-9))
+            turn = np.diff(np.unwrap(np.arctan2(r[8:, 3], r[8:, 2])))
+            self.assertLess(np.abs(turn).max(), 1e-3)
+            self.assertLess(r[-1, 2], -50.0)
+
+    def test_pursuit_changes_side_at_most_once_a_second(self):
+        """A hunter that keeps turning towards the sardine does not make it zigzag."""
+        def pursue(limit):
+            def steer(v, to):
+                """Turn towards the sardine by at most *limit* degrees a second."""
+                now, want = math.atan2(v[1], v[0]), math.atan2(to[1], to[0])
+                d = (want - now + math.pi) % (2 * math.pi) - math.pi
+                now += max(-limit, min(limit, d)) if limit else d
+                return 227.0 * np.array([math.cos(now), math.sin(now)])
+            return steer
+        for rate in (35.0, 66.0, 200.0, None):                 # None = turns at once
+            for y in (0.5, 10.0, -30.0):
+                limit = math.radians(rate) * self.DT if rate else None
+                r = self._run((700.0, 350.0 + y, 60.0, 0.0), (580.0, 350.0, 227.0, 0.0),
+                              30.0, 120, pursue(limit))
+                off = r[:, :2] - r[:, 4:6]
+                side = np.sign(r[:, 6] * off[:, 1] - r[:, 7] * off[:, 0])
+                side = side[np.abs(r[:, 6] * off[:, 1] - r[:, 7] * off[:, 0]) > 1.0]
+                with self.subTest(rate=rate, y=y):
+                    self.assertLessEqual((np.diff(side) != 0).sum(), 2)
+
+    def test_live_change(self):
+        """A change in the menu acts on the next step, with few and many sardines."""
+        import dataclasses
+        for n in (1, 500):
+            sim = self._world(self._cfg(), [(700.0, 350.0, 0.0, 0.0)] * n,
+                              [(600.0, 340.0, 250.0, 0.0)])
+            for angle in (0.0, 30.0, 0.0):
+                sim.apply_config(dataclasses.replace(sim.config, sardine_escape_angle=angle))
+                sim._batch_compute_sardine_forces()
+                got = np.degrees(np.arctan2(sim._s_acc[:n, 1], sim._s_acc[:n, 0]))
+                np.testing.assert_allclose(got, math.degrees(math.atan2(10, 100)) + angle,
+                                           atol=1e-6)
+                for s in sim.sardines:
+                    s.acceleration[:] = 0.0
+
+    def test_random_numbers_do_not_depend_on_the_angle(self):
+        """Every angle draws the same random numbers."""
+        import random
+        prey, hunters = self._crowd(n=600)
+        states = set()
+        for angle in (0.0, 30.0):
+            random.seed(1)
+            np.random.seed(1)
+            sim = self._world(self._cfg(sardine_escape_angle=angle, weight_noise=0.05,
+                                        sailfish_eat_radius=0.0), prey, hunters)
+            for _ in range(10):
+                sim.update(self.DT)
+            states.add(np.random.get_state()[1].tobytes() + repr(random.getstate()).encode())
+        self.assertEqual(len(states), 1)
+
+    def test_mouse_predator_is_not_affected(self):
+        """Sardines flee straight away from the mouse at every angle."""
+        sim = self._world(self._cfg(sardine_escape_angle=30.0, mouse_predator_enabled=True),
+                          [(700.0, 350.0, 0.0, 0.0)] * 500, [])
+        sim.set_mouse_predator(650.0, 350.0)
+        for backend in self._backends():
+            force = self._forces(sim, backend)
+            with self.subTest(backend=backend):
+                self.assertTrue(np.all(force[:, 0] > 0.0))
+                np.testing.assert_allclose(force[:, 1], 0.0, atol=1e-3)
 
 
 # =============================================================================

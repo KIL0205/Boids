@@ -17,6 +17,21 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-17: Optional escape angle of sardines.
+  Why: a sardine always fled straight away from a sailfish, so a faster fish on the same course simply caught up with it. Real sardines usually turn aside. Off by default, so default behavior is unchanged.
+  What changed:
+
+  1. **The rule** — [sim/threat.py](sim/threat.py): `sardine_escape_angle` (degrees, 0 = off, at most 90; 30 under test) turns the escape direction away from the course of the sailfish, to the side on which the sardine already is, at most until it points against that course. Dead ahead, the sideways motion of the sardine decides; without any it flees straight away. With several sailfish each escape vector is turned before they are added. No random numbers, no memory.
+  2. **Three places** — sardine by sardine ([sim/sardine.py](sim/sardine.py)), NumPy batch ([sim/simulation.py](sim/simulation.py)), and graphics card ([sim/sardine_gpu.py](sim/sardine_gpu.py)), as for the threat rule.
+  3. **Setting** — [config/config.py](config/config.py), [config/config_io.py](config/config_io.py). Bad values raise an error; in a saved file they fall back to the default.
+  4. **Menu** — [config/config_menu.py](config/config_menu.py): row "Escape angle" below "Threat rule". It works at once, also in a running simulation.
+  5. **Tests** — [tests/tests.py](tests/tests.py): `TestSardineEscapeAngle` (22 tests). Its helpers are shared with `TestSardineThreat` in a base class.
+
+  Not changed: when a sailfish is noticed, strength of flight, speed, acceleration, schooling, eating, sailfish, and the mouse predator.
+  Not a calibrated model: the angle comes from the model of Bartashevich et al. 2024 for sardines and marlin, which differs from this one.
+  Known effects (32 test worlds of 150 s, threat rule `"speed"`, 0 against 30 degrees): a chased sardine is eaten in 1-6% instead of 34-48% of cases, and catches from behind at ordinary speed become 87-100% rarer. Sailfish with their own energy reserves can no longer pay all their costs: 49-64% unpaid for a lone fish, 9-29% for eight. Changing the target still pays off. Eight fish that change targets eat more sardines in total, because they are hungry much longer. Schools split and swim back past the fish, but rarely close again behind it. Any contact within `sailfish_eat_radius` still counts as a catch.
+  Verified: 459/459 tests. At 0, step by step identical to commit 3272605 in 7 cases (CPU and GPU); 41 of 41 planted faults found; row checked in the real window.
+
 - 2026-12-17: Optional change of target during a pursuit (rules-based sailfish).
   Why: a sailfish followed its target until it was caught, lost, or 4 s had passed, even if another sardine swam right in front of it.
   What changed:
@@ -650,7 +665,7 @@ Workspace layout (current):
 - [sim/sardine.py](sim/sardine.py), [sim/sailfish.py](sim/sailfish.py), [sim/algae.py](sim/algae.py): entity behavior.
 - [sim/energy.py](sim/energy.py): energy account of one sailfish, and what a step costs.
 - [sim/swimming.py](sim/swimming.py): how the speed of a sailfish follows the speed it wants.
-- [sim/threat.py](sim/threat.py): how near a sailfish must come before a sardine notices it.
+- [sim/threat.py](sim/threat.py): how near a sailfish must come before a sardine notices it, and which way the sardine flees.
 - [sim/spatial_hash.py](sim/spatial_hash.py): neighbor partitioning.
 - [rendering/renderer.py](rendering/renderer.py): batch rendering, HUD, graph, sardine color pipeline.
 
@@ -673,6 +688,7 @@ Sardines:
 - Flock with Reynolds rules.
 - Flee sailfish and active mouse predator.
 - `sardine_threat_rule` decides how near a sailfish must come: a fixed distance (default), or less for slow or for passing ones ([sim/threat.py](sim/threat.py)).
+- `sardine_escape_angle` (default 0 = straight away) turns the flight aside, away from the course of the sailfish.
 - Eat algae, reproduce by `sardine_eat_threshold`, starve by `sardine_starvation_time`.
 - Track `hunger_timer`, `food_counter`, and `age` (seconds).
 

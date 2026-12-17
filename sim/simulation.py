@@ -26,7 +26,7 @@ import numpy as np
 from config.config import SimConfig
 from sim.energy import effort_cost
 from sim.spatial_hash import SpatialHash
-from sim.threat import notice_r2_pairs
+from sim.threat import notice_r2_pairs, turn_escape_pairs
 
 if TYPE_CHECKING:
     from sim.boid import Boid
@@ -1121,8 +1121,20 @@ class Simulation:
                 )
             if in_flee.any():
                 inv_d_sf = np.where(in_flee, 1.0 / np.sqrt(np.maximum(d2_sf, _EPS2)), 0.0)
-                fvx = (dx_sf * inv_d_sf).sum(axis=1)   # (N,) sum of unit away-vecs
-                fvy = (dy_sf * inv_d_sf).sum(axis=1)
+                away_x = dx_sf * inv_d_sf   # (N, S) unit away-vecs, 0 if not noticed
+                away_y = dy_sf * inv_d_sf
+                if cfg.sardine_escape_angle > 0.0:
+                    # Turn each vector away from the course of its sailfish (sim/threat.py).
+                    i_s, i_f = np.nonzero(in_flee)
+                    sf_vx = np.array([sf._gvx for sf in self.sailfish], dtype=np.float64)
+                    sf_vy = np.array([sf._gvy for sf in self.sailfish], dtype=np.float64)
+                    angle = math.radians(cfg.sardine_escape_angle)
+                    away_x[i_s, i_f], away_y[i_s, i_f] = turn_escape_pairs(
+                        away_x[i_s, i_f], away_y[i_s, i_f], sf_vx[i_f], sf_vy[i_f],
+                        sv[i_s, 0], sv[i_s, 1], math.cos(angle), math.sin(angle),
+                    )
+                fvx = away_x.sum(axis=1)   # (N,) sum of the escape vectors
+                fvy = away_y.sum(axis=1)
                 fm2 = fvx * fvx + fvy * fvy
                 fleet_mask = fm2 > _EPS2
                 is_fleeing |= fleet_mask

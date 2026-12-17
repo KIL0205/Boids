@@ -165,6 +165,10 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
                help_text="When sardines notice a sailfish within Flee radius. "
                          "distance: always. Experimental: speed: slow fish only "
                          "when nearer; approach: only motion towards them counts."),
+    _MenuItem("Escape angle",    "sardine_escape_angle",     5.0,  15.0,   0.0,   90.0,
+              help_text="When sardines flee, they turn away from the course of "
+                        "the sailfish by this many degrees. Experimental; 30 is "
+                        "under test. At 0 they flee straight away from the fish."),
     # Color
     _CycleItem("Color driver",   "sardine_color_driver", ("velocity", "age")),
     _CycleItem("Color palette",  "sardine_color_palette",

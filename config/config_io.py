@@ -51,6 +51,7 @@ from config.config import (
     validate_capture_handling_time,
     validate_energy_marks,
     validate_energy_setting,
+    validate_escape_angle,
     validate_flee_near_radius,
     validate_glide_length,
     validate_handling_speed_mult,
@@ -92,6 +93,7 @@ _VALID_SAILFISH_MODES: frozenset[str] = frozenset({
 # Fields whose value SimConfig checks, with the function that checks each one.
 _RANGE_CHECKS: dict[str, Any] = {
     "radius_flee_near": validate_flee_near_radius,
+    "sardine_escape_angle": validate_escape_angle,
     "sardine_threat_rule": validate_threat_rule,
     "sailfish_capture_handling_time": validate_capture_handling_time,
     "sailfish_glide_length": validate_glide_length,

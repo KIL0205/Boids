@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from sim.boid import Boid
-from sim.threat import notice_r2
+from sim.threat import notice_r2, turn_escape
 from config.config import SimConfig
 from utils.vec2 import Vec2, wrap_delta
 
@@ -54,7 +54,8 @@ class Sardine(Boid):
     sailfish_grid:
         The sailfish-only spatial hash used for predator detection.  When
         provided, sardines flee any sailfish within ``config.radius_flee``, or
-        within a shorter distance set by ``config.sardine_threat_rule``.
+        within a shorter distance set by ``config.sardine_threat_rule``.  They flee
+        straight away from it, or turned by ``config.sardine_escape_angle``.
         Pass ``None`` (default) to disable flee behaviour — useful for
         Phase-1 tests or standalone flocking experiments.
     """
@@ -171,6 +172,12 @@ class Sardine(Boid):
             _rule       = cfg.sardine_threat_rule
             _by_motion  = _rule != "distance"
             _near_r2    = cfg.radius_flee_near ** 2
+            # An escape angle turns the direction, once for each noticed sailfish.
+            _turned     = cfg.sardine_escape_angle > 0.0
+            if _turned:
+                _angle  = math.radians(cfg.sardine_escape_angle)
+                _turn   = (float(self.velocity[0]), float(self.velocity[1]),
+                           math.cos(_angle), math.sin(_angle))
 
             if _sf_nc > 2 * _sf_span and _sf_nr > 2 * _sf_span:
                 # Fast path — no visited-set needed (same guarantee as query()).
@@ -195,8 +202,14 @@ class Sardine(Boid):
                                     _flee_r2, _near_r2,
                                 ):
                                     continue
-                                fvx += dx * inv_d
-                                fvy += dy * inv_d
+                                if _turned:
+                                    ex, ey = turn_escape(dx * inv_d, dy * inv_d,
+                                                         sf._gvx, sf._gvy, *_turn)
+                                    fvx += ex
+                                    fvy += ey
+                                else:
+                                    fvx += dx * inv_d
+                                    fvy += dy * inv_d
             else:
                 # Slow path (tiny worlds / tests) — use query() for correctness.
                 for sf in _sf_grid.query(self, cfg.radius_flee):
@@ -214,8 +227,14 @@ class Sardine(Boid):
                             _flee_r2, _near_r2,
                         ):
                             continue
-                        fvx += dx * inv_d
-                        fvy += dy * inv_d
+                        if _turned:
+                            ex, ey = turn_escape(dx * inv_d, dy * inv_d,
+                                                 sf._gvx, sf._gvy, *_turn)
+                            fvx += ex
+                            fvy += ey
+                        else:
+                            fvx += dx * inv_d
+                            fvy += dy * inv_d
 
             if fvx * fvx + fvy * fvy > _EPS2:
                 self._steer_apply_xy(fvx, fvy, cfg.weight_flee)
