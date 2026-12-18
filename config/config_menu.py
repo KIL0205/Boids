@@ -358,6 +358,14 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
               help_text="Sailfish eat only sardines in front of them, at most this "
                         "many pixels to the side of their course. Experimental; "
                         "12 is under test. At 0 any sardine within eat r counts."),
+    _MenuItem("Mouth front",     "sailfish_mouth_front_reach", 1.0, 5.0,    0.0,   80.0,
+              help_text="Sailfish eat a sardine they touch only if it is at most this "
+                        "many pixels ahead and Mouth side beside. 18 is under test, "
+                        "not measured on sailfish. 0 = off."),
+    _MenuItem("Mouth side",      "sailfish_mouth_side_reach", 1.0,  5.0,    0.0,   80.0,
+              help_text="With Mouth front above 0: how many pixels beside its course "
+                        "a sailfish can eat a sardine. 6 is under test, "
+                        "not measured on sailfish."),
     _MenuItem("Capture handling", "sailfish_capture_handling_time", 0.05, 0.5, 0.0, 5.0,
               decimals=2,
               help_text="Capture handling time (s): after a successful capture, "

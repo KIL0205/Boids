@@ -722,6 +722,10 @@ class Simulation:
         # Capture in front only (sailfish_capture_side_reach > 0): of the sardines
         # within eat_radius, only those in a lane ahead of the fish can be eaten,
         # and the nearest of these is (sim/capture.py).  Nothing else changes.
+        #
+        # Mouth zone (sailfish_mouth_front_reach > 0): a sardine allowed by the rules
+        # above is eaten only within this reach ahead and sailfish_mouth_side_reach
+        # beside the course; the narrower of the two side reaches counts.
         _EATING_STATES: frozenset[str] = frozenset({
             "track_school",
             "orbit_baitball",
@@ -732,6 +736,10 @@ class Simulation:
         if self.sailfish and self.sardines:
             eat_r = self.config.sailfish_eat_radius
             side_reach = self.config.sailfish_capture_side_reach
+            mouth_front = self.config.sailfish_mouth_front_reach
+            mouth_side = self.config.sailfish_mouth_side_reach
+            if side_reach > 0.0:
+                mouth_side = min(mouth_side, side_reach)
             handling_time = self.config.sailfish_capture_handling_time
             unique_ownership = (
                 self.config.sailfish_unique_capture_ownership or handling_time > 0.0
@@ -746,7 +754,11 @@ class Simulation:
                     self.stats_eat_blocked_by_handling += 1
                     continue
                 # One kill per sailfish per tick.
-                if side_reach > 0.0:
+                if mouth_front > 0.0:
+                    prey = nearest_ahead(sf, self._grid.query(sf, eat_r), mouth_side,
+                                         self._grid.world_width, self._grid.world_height,
+                                         mouth_front)
+                elif side_reach > 0.0:
                     prey = nearest_ahead(sf, self._grid.query(sf, eat_r), side_reach,
                                          self._grid.world_width, self._grid.world_height)
                 else:

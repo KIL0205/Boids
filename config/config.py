@@ -303,6 +303,30 @@ def validate_capture_side_reach(reach: float) -> None:
             f"sailfish_capture_side_reach must be from 0 to 10000, got {reach!r}")
 
 
+# The two settings of the mouth zone (sim/capture.py), both from 0 to 10,000 px.
+MOUTH_REACHES: tuple[str, ...] = ("sailfish_mouth_front_reach", "sailfish_mouth_side_reach")
+
+
+def validate_mouth_reach(name: str, reach: float) -> None:
+    """Check a value for one of the two mouth-zone settings of ``SimConfig``.
+
+    Args:
+        name: Field name, one of ``MOUTH_REACHES``.
+        reach: Proposed distance in pixels.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *reach* is not a real number, or is a bool.
+        ValueError: If *reach* is not from 0 to 10,000, or is NaN.
+    """
+    if isinstance(reach, bool) or not isinstance(reach, numbers.Real):
+        raise TypeError(f"{name} must be a number, got {reach!r}")
+    if not 0.0 <= reach <= 10_000.0:                                     # rejects NaN too
+        raise ValueError(f"{name} must be from 0 to 10000, got {reach!r}")
+
+
 def validate_pursuit_turn_gain(gain: float) -> None:
     """Check a value for ``SimConfig.sailfish_pursuit_turn_gain``.
 
@@ -1727,6 +1751,25 @@ class SimConfig:
     # sailfish.  Must be from 0 to 10,000.  Takes effect at once when changed.
     sailfish_capture_side_reach: float = 0.0
 
+    # Mouth zone: touching a sardine is not yet eating it (pixels).  0 = off: the
+    # two rules above alone decide what is eaten.  Above 0, a sardine that they
+    # would allow is eaten only if it is also ahead of the sailfish, at most
+    # sailfish_mouth_front_reach ahead and at most sailfish_mouth_side_reach
+    # beside its course; of these, the nearest is eaten (sim/capture.py).  The zone
+    # only takes places away, so it fits any value of the two settings above.  A
+    # sardine that is touched but not eaten is unharmed and costs the sailfish
+    # nothing; such touches are not counted.
+    # Changes only which sardine is eaten: the sailfish still aims and chooses as if
+    # sailfish_eat_radius were enough, so it does not know that its mouth is smaller.
+    # Experimental: 18 ahead and 6 beside are the values under test, assumptions and
+    # not measured on sailfish.  Both must be from 0 to 10,000.  Take effect at once
+    # when changed.
+    sailfish_mouth_front_reach: float = 0.0
+
+    # Reach of the mouth zone to each side of the course (pixels).  Does nothing while
+    # sailfish_mouth_front_reach is 0.  See there.
+    sailfish_mouth_side_reach: float = 6.0
+
     # Capture handling time (simulated seconds).  After a sailfish is credited
     # with a sardine it cannot capture another until this time has passed.
     # Only eating is blocked: steering, targeting, bursts, recovery, and the
@@ -1985,7 +2028,8 @@ class SimConfig:
         Raises:
             ValueError: If ``sailfish_capture_handling_time`` is negative,
                 infinite, or NaN, if ``sailfish_handling_speed_mult`` is not
-                above 0 and at most 1, if ``sailfish_capture_side_reach`` or
+                above 0 and at most 1, if ``sailfish_capture_side_reach``,
+                ``sailfish_mouth_front_reach``, ``sailfish_mouth_side_reach`` or
                 ``sailfish_glide_length`` is not between 0 and 10,000, if
                 ``sailfish_target_reach_weight`` is not between 0 and 5, if
                 ``sailfish_pursuit_turn_gain`` is not between 1 and 10, if a
@@ -2004,6 +2048,8 @@ class SimConfig:
             TypeError: If one of these settings has the wrong type.
         """
         validate_capture_side_reach(self.sailfish_capture_side_reach)
+        for name in MOUTH_REACHES:
+            validate_mouth_reach(name, getattr(self, name))
         validate_capture_handling_time(self.sailfish_capture_handling_time)
         validate_handling_speed_mult(self.sailfish_handling_speed_mult)
         validate_glide_length(self.sailfish_glide_length)

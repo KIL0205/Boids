@@ -46,6 +46,7 @@ from typing import Any
 
 from config.config import (
     ENERGY_RANGES,
+    MOUTH_REACHES,
     TARGET_SWITCH_RANGES,
     SimConfig,
     validate_capture_handling_time,
@@ -62,6 +63,7 @@ from config.config import (
     validate_flee_near_radius,
     validate_glide_length,
     validate_handling_speed_mult,
+    validate_mouth_reach,
     validate_pursuit_turn_gain,
     validate_target_reach_weight,
     validate_target_switch_setting,
@@ -115,6 +117,7 @@ _RANGE_CHECKS: dict[str, Any] = {
     "sailfish_handling_speed_mult": validate_handling_speed_mult,
     "sailfish_pursuit_turn_gain": validate_pursuit_turn_gain,
     "sailfish_target_reach_weight": validate_target_reach_weight,
+    **{name: partial(validate_mouth_reach, name) for name in MOUTH_REACHES},
     **{name: partial(validate_energy_setting, name) for name in ENERGY_RANGES},
     **{name: partial(validate_target_switch_setting, name) for name in TARGET_SWITCH_RANGES},
 }

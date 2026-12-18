@@ -17,6 +17,20 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-18: Optional mouth zone of hunting sailfish (uncommitted; coordination task T0005, experiment exp91).
+  Why: a sardine that a sailfish touched was always eaten. With the mouth zone a touch can fail. Off by default, so default behavior is unchanged.
+  What changed:
+
+  1. **The rule** — [sim/capture.py](sim/capture.py): with `sailfish_mouth_front_reach` above 0 (pixels; 18 under test), a sardine that the eating range and `sailfish_capture_side_reach` would allow must also be ahead of the fish, at most this far, and at most `sailfish_mouth_side_reach` (default 6) beside its course. The nearest sardine that qualifies is eaten; if none does, the fish eats nothing, however many sardines it touches. The zone is cut out of the earlier region, so it works with any value of the older settings.
+  2. **One place** — the eating pass in [sim/simulation.py](sim/simulation.py). At 0 the search of before runs.
+  3. **Settings** — [config/config.py](config/config.py), [config/config_io.py](config/config_io.py): 0 to 10,000 each. Bad values raise an error; in a saved file they fall back to the default.
+  4. **Menu** — [config/config_menu.py](config/config_menu.py): rows "Mouth front" and "Mouth side" below "Side reach".
+  5. **Tests** — [tests/tests.py](tests/tests.py): `TestMouthZone` (15 tests).
+
+  Not changed: who may eat and when, handling time, ownership, energy, steering, target choice, bursts, and sardines. The sailfish is not told that its mouth is smaller. A touch that fails harms nobody, costs nothing and is not counted.
+  Not a model of a strike. The 18 and 6 px are assumptions, not measured on sailfish.
+  Verified: 546/546 tests; 17 of 17 planted faults found. Four worlds of 150 s replayed identically, sardines included: at 0 one world from before the change, at 18 and 6 three worlds that an experiment program had made with the same rule (exp90). The menu rows were tested but not checked in the real window.
+
 - 2026-12-18: Settings profiles on the command line (uncommitted; owner request).
   `python main.py --config exp` (default) loads and saves `boids_overrides.json`, aligned on 2026-12-17 with the research reference A8K1F for every experimentally derived value; `--config sim` loads and saves `boids_overrides_backup_2026-12-17.json`, the everyday settings before that alignment. Saving in one profile never changes the other. A missing sim file stops the start; a missing exp file means the code defaults, as before. The window title shows the profile. [main.py](main.py) (`CONFIG_FILES`, `parse_args()`, `select_config()`); tests `TestMainConfigSwitch` (4). Verified: 531/531 tests. Both files are git-ignored.
 
@@ -778,6 +792,7 @@ Sailfish:
 - Energy reserve (always on; [sim/energy.py](sim/energy.py)): swimming drains a reserve, captures fill it. It is the only hunger mechanism of sailfish. A fish is sated from reaching `sailfish_energy_sated_above` until it falls to `sailfish_energy_hungry_below`. With `sailfish_sated_speed_mult` below 1.0 (default 1.0 = off) a sated fish swims slower, as with Handling speed. A sated fish still eats what it reaches. No fish knows another fish's reserve.
 - Starvation (`sailfish_starvation_enabled`, default on): a sailfish dies when its reserve cannot pay for the step and no meal in that step covers the rest. Births count captures (`sailfish_eat_threshold`) and do not touch the reserve.
 - Capture in front (`sailfish_capture_side_reach`, default 0 = off): a sardine within eating range must also be ahead of the fish and at most this many pixels to the side of its course ([sim/capture.py](sim/capture.py)).
+- Mouth zone (`sailfish_mouth_front_reach`, default 0 = off; `sailfish_mouth_side_reach`): a sardine that could be eaten is only touched unless it is at most this many pixels ahead and beside the course.
 - Capture ownership (`sailfish_unique_capture_ownership`, default off): when on, or when a handling time is set, a sardine reached by two sailfish in one step feeds only the first in update order. When off, both are credited (original rule).
 - Cooperative herding: each frame `simulation.py` detects dense sardine clusters (`_detect_baitballs`) and pushes `_BaitballInfo` to each sailfish. Sailfish in ORBIT_BAITBALL use stable slot assignment + orbit rotation to maintain distributed pressure.
 - HUD shows per-state counts `[P# T# O# L# B# X# R#]` and baitball/orbit/strike debug counters at 4 Hz.

@@ -10099,6 +10099,277 @@ class TestCaptureInFront(_FleeingSardines):
         self.assertEqual(sum(on[-1][1]), on[-1][3])     # every sardine credited once
 
 
+class TestMouthZone(_FleeingSardines):
+    """Check which sardine is eaten when ``sailfish_mouth_front_reach`` is above 0.
+
+    Eating range 25 px, side reach 12 px, mouth zone 18 px ahead and 6 px beside.  Unless a
+    test says otherwise the sailfish stand still at (700, 350) and their velocity only gives
+    their course.  Places and captures as in ``TestCaptureInFront``.
+    """
+
+    FRONT, SIDE = "sailfish_mouth_front_reach", "sailfish_mouth_side_reach"
+    _sea_before, _eaten = TestCaptureInFront._sea, TestCaptureInFront._eaten
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _sea(self, prey, *args, front=18.0, side=6.0, **kwargs):
+        """``TestCaptureInFront._sea`` with the mouth zone set."""
+        return self._sea_before(prey, *args, **{self.FRONT: front, self.SIDE: side}, **kwargs)
+
+    def _at(self, ahead, beside, heading=0.0, centre=(700.0, 350.0), **settings):
+        """Return whether one sardine, *ahead* and *beside* px off a fish, is eaten."""
+        c, s = math.cos(math.radians(heading)), math.sin(math.radians(heading))
+        x = (centre[0] + ahead * c - beside * s) % 1400.0
+        y = (centre[1] + ahead * s + beside * c) % 700.0
+        return self._eaten(self._sea([(x, y, 0.0, 0.0)],
+                                     [(*centre, 100.0 * c, 100.0 * s)], **settings)) == [0]
+
+    def _check_points(self, points, want, **settings):
+        """Check places (ahead, beside) on both sides of the course."""
+        for ahead, beside in points:
+            for sign in (1, -1):
+                with self.subTest(ahead=ahead, beside=sign * beside, **settings):
+                    self.assertIs(self._at(ahead, sign * beside, **settings), want)
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_default_and_invalid_values(self):
+        """Off by default, with 6 px to the side; unusable values raise an error."""
+        self.assertEqual((SimConfig().sailfish_mouth_front_reach,
+                          SimConfig().sailfish_mouth_side_reach), (0.0, 6.0))
+        for field in (self.FRONT, self.SIDE):
+            for good in (0, 18, 18.0, 10_000.0):
+                self.assertEqual(getattr(SimConfig(**{field: good}), field), good)
+            for bad, error in ((-1.0, ValueError), (10_001.0, ValueError),
+                               (math.nan, ValueError), (math.inf, ValueError),
+                               ("18", TypeError), (True, TypeError), (None, TypeError)):
+                with self.subTest(field=field, value=bad), \
+                        self.assertRaisesRegex(error, field):
+                    SimConfig(**{field: bad})
+
+    def test_saved_settings(self):
+        """Files without the fields, with valid and with invalid values load.
+
+        Uses a temporary file, never the real boids_overrides.json.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import unittest.mock
+        import config.config_io as config_io
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, want in (({"sailfish_capture_side_reach": 12.0}, (0.0, 6.0)),
+                                    ({self.FRONT: 18}, (18.0, 6.0)),
+                                    ({self.FRONT: 18.0, self.SIDE: 5}, (18.0, 5.0)),
+                                    ({self.FRONT: -1.0, self.SIDE: 20_000.0}, (0.0, 6.0)),
+                                    ({self.FRONT: "far", self.SIDE: True}, (0.0, 6.0))):
+                    with self.subTest(saved=saved):
+                        path.write_text(json.dumps(saved))
+                        cfg = SimConfig(**config_io.load_overrides())
+                        self.assertEqual((cfg.sailfish_mouth_front_reach,
+                                          cfg.sailfish_mouth_side_reach), want)
+                config_io.save_config(SimConfig(**{self.FRONT: 18.0, self.SIDE: 4.0}))
+                back = config_io.load_overrides()
+                self.assertEqual((back[self.FRONT], back[self.SIDE]), (18.0, 4.0))
+
+    def test_menu_rows(self):
+        """Two explained rows below "Side reach"; the first can switch the rule off."""
+        import config.config_menu as menu
+        fields = [getattr(r, "field", None) for r in menu._ROWS]
+        self.assertEqual((fields.count(self.FRONT), fields.count(self.SIDE)), (1, 1))
+        k = fields.index("sailfish_capture_side_reach")
+        self.assertEqual(fields[k + 1:k + 3], [self.FRONT, self.SIDE])
+        for row, part in zip(menu._ROWS[k + 1:k + 3], ("0 = off", "With Mouth front above 0")):
+            self.assertLessEqual(len(row.label), 16)
+            self.assertEqual((row.min_val, row.max_val), (0.0, 80.0))
+            self.assertIn(part, menu._help_text(row))
+            self.assertIn("not measured on sailfish", menu._help_text(row))
+
+    def test_live_change(self):
+        """The settings act at once in a running simulation, both ways."""
+        sim = self._sea([(720.0, 350.0, 0.0, 0.0)])
+        for changes, want in (({}, []), ({self.SIDE: 12.0}, []), ({self.FRONT: 19.0}, []),
+                              ({self.FRONT: 20.0}, [0])):
+            sim.apply_config(dataclasses.replace(sim.config, **changes))
+            sim.sardines[0].position[:] = 720.0, 350.0
+            with self.subTest(changes=changes):
+                self.assertEqual(self._eaten(sim), want)
+        for front, want in ((0.0, [0]), (18.0, [])):
+            sim = self._sea([(720.0, 350.0, 0.0, 0.0)], front=18.0 - front)
+            sim.apply_config(dataclasses.replace(sim.config, **{self.FRONT: front}))
+            with self.subTest(front=front):
+                self.assertEqual(self._eaten(sim), want)
+
+    # ── The zone ──────────────────────────────────────────────────────
+
+    def test_zone_and_its_limits(self):
+        """Ahead, at most 18 px, at most 6 px beside, limits included; both sides alike."""
+        self._check_points(((10, 0), (18, 0), (0.001, 0), (10, 6), (18, 6), (0.001, 6)), True)
+        self._check_points(((18.001, 0), (18.001, 6), (22, 0), (25, 0),          # too far ahead
+                            (10, 6.001), (18, 6.001), (10, 12), (0.001, 12),     # too far beside
+                            (0, 0), (0, 3), (-0.001, 3), (-10, 0), (-5, 6)), False)  # not ahead
+
+    def test_cut_out_of_the_region_without_it(self):
+        """Whatever the mouth reaches, eating range and side reach still limit the zone."""
+        self._check_points(((10, 4), (18, 4)), True, reach=4.0)
+        self._check_points(((10, 4.001), (10, 6)), False, reach=4.0)
+        self._check_points(((25, 0), (20, 12), (10, 12)), True, front=100.0, side=100.0)
+        self._check_points(((25.001, 0), (24, 12), (10, 12.001), (-1, 0)), False,
+                           front=100.0, side=100.0)
+        self._check_points(((10, 0),), True, side=0.0)
+        self._check_points(((10, 0.001),), False, side=0.0)
+
+    def test_without_a_side_reach(self):
+        """With ``sailfish_capture_side_reach`` 0 the mouth zone alone gives the sides."""
+        self._check_points(((10, 0), (18, 6), (0.001, 6)), True, reach=0.0)
+        self._check_points(((18.001, 0), (10, 6.001), (0, 3), (-10, 0)), False, reach=0.0)
+        self._check_points(((5, 20), (10, 15)), True, reach=0.0, side=20.0)
+        self._check_points(((5, 24.6), (18, 18)), False, reach=0.0, side=30.0)   # beyond 25 px
+
+    def test_off_uses_only_the_code_of_before(self):
+        """At 0 no front reach is passed on, whatever the side reach of the mouth is."""
+        import unittest.mock
+        import sim.capture as capture
+        calls = []
+
+        def seen(*args, **kwargs):
+            calls.append((len(args), kwargs))
+            return capture.nearest_ahead(*args, **kwargs)
+        with unittest.mock.patch("sim.simulation.nearest_ahead", side_effect=seen):
+            self._check_points(((25, 0), (10, 12), (20, 12)), True, front=0.0)
+            self._check_points(((25.001, 0), (10, 12.001), (0, 5)), False, front=0.0)
+            self._check_points(((10, 12),), True, front=0.0, side=0.0)
+            self.assertEqual(calls, [(5, {})] * 14)
+            self._check_points(((0, 0), (-25, 0), (5, 20)), True, front=0.0, reach=0.0)
+            self.assertEqual(len(calls), 14)            # without a side reach: not used at all
+            self._check_points(((10, 0),), True)
+            self.assertEqual(calls[14:], [(6, {})] * 2)
+
+    def test_any_course_and_any_place(self):
+        """Random courses, places, and reaches against a second version of the rule.
+
+        The second version works with complex numbers.  A third of the places are near the
+        world edge or a corner, with the sardine on the other side.
+        """
+        rng = np.random.default_rng(5)
+        counts = [0, 0]
+        for k in range(1200):
+            heading, reach = rng.uniform(0, 360), rng.choice([0.0, 4.0, 12.0])
+            front, side = rng.choice([8.0, 18.0, 40.0]), rng.choice([3.0, 6.0, 15.0])
+            rel = complex(rng.uniform(-6, 27), rng.uniform(-13, 13))
+            lane = min(side, reach or math.inf)
+            if min(abs(abs(rel) - 25), abs(rel.real), abs(rel.real - front),
+                   abs(abs(rel.imag) - lane)) < 1e-6:
+                continue
+            centre = (rng.uniform(0, 1400), rng.uniform(0, 700))
+            if k % 3 == 0:
+                centre = (rng.choice([3.0, 1397.0]), rng.choice([2.0, 350.0, 698.0]))
+            want = bool(abs(rel) < 25 and 0 < rel.real < front and abs(rel.imag) < lane)
+            counts[want] += 1
+            with self.subTest(heading=heading, rel=rel, reach=reach, front=front, side=side,
+                              centre=centre):
+                self.assertIs(self._at(rel.real, rel.imag, heading, centre, reach=reach,
+                                       front=front, side=side), want)
+        self.assertGreater(min(counts), 200)
+
+    def test_across_an_edge_and_a_corner(self):
+        """The shortest way counts, also when it leads over the edge of the world."""
+        for centre, heading in (((1395.0, 350.0), 0.0), ((5.0, 350.0), 180.0),
+                                ((700.0, 695.0), 90.0), ((1396.0, 697.0), 45.0),
+                                ((3.0, 2.0), 225.0)):
+            for ahead, side, want in ((15.0, 0.0, True), (15.0, 5.9, True), (15.0, -5.9, True),
+                                      (17.9, 0.0, True), (18.1, 0.0, False), (15.0, 6.1, False),
+                                      (15.0, -6.1, False), (-3.0, 0.0, False)):
+                with self.subTest(centre=centre, ahead=ahead, side=side):
+                    self.assertIs(self._at(ahead, side, heading, centre), want)
+
+    # ── Which sardine, and which fish ─────────────────────────────────
+
+    def test_nearest_in_the_zone(self):
+        """A nearer sardine that is only touched does not protect one in the zone."""
+        touched, far, near = (705.0, 359.0), (716.0, 353.0), (712.0, 352.0)
+        ahead_only, outside = (723.0, 350.0), (700.0, 356.0)
+        for order in ((touched, far), (far, touched), (touched, far, near), (near, far, touched),
+                      (ahead_only, outside, far), (outside, near, ahead_only, far)):
+            sim = self._sea([(*p, 0.0, 0.0) for p in order])
+            with self.subTest(order=order):
+                self.assertEqual(self._eaten(sim),
+                                 [order.index(near if near in order else far)])
+        sim = self._sea([(*p, 0.0, 0.0) for p in (touched, ahead_only, outside)])
+        self.assertEqual(self._eaten(sim), [])
+        self.assertEqual(len(sim.sardines), 3)
+        # Of two equally near ones the later one wins, as without the zone.
+        for front in (18.0, 0.0):
+            sim = self._sea([(712.0, 354.0, 0.0, 0.0), (712.0, 346.0, 0.0, 0.0)], front=front)
+            self.assertEqual(self._eaten(sim), [1])
+
+    def test_two_sailfish_and_one_sardine(self):
+        """One owner, in list order; a fish that only touches the sardine makes no claim."""
+        left, right = (690.0, 350.0, 100.0, 0.0), (710.0, 350.0, -100.0, 0.0)
+        touching = (690.0, 341.0, 100.0, 0.0)                             # 11 px beside it
+        for pair, food, contested in (((left, right), [1.0, 0.0], 1),
+                                      ((right, left), [1.0, 0.0], 1),
+                                      ((touching, right), [0.0, 1.0], 0),
+                                      ((right, touching), [1.0, 0.0], 0)):
+            sim = self._sea([(700.0, 352.0, 0.0, 0.0)], pair, sailfish_capture_handling_time=0.5)
+            with self.subTest(pair=pair):
+                self.assertEqual(self._eaten(sim), [0])
+                self.assertEqual([f.food_counter for f in sim.sailfish], food)
+                self.assertEqual([f.energy.acquired for f in sim.sailfish],
+                                 [20.0 * x for x in food])
+                self.assertEqual([f._handling_timer for f in sim.sailfish],
+                                 [0.5 * x for x in food])
+                self.assertEqual(sim.stats_contested_captures, contested)
+
+    def test_same_permission_to_eat(self):
+        """State and handling time decide as before whether a fish may eat at all."""
+        for state in (*TestCaptureInFront.STATES, "patrol", "recover"):
+            sim = self._sea([(710.0, 350.0, 0.0, 0.0)], state=state)
+            with self.subTest(state=state):
+                self.assertEqual(self._eaten(sim),
+                                 [0] if state in TestCaptureInFront.STATES else [])
+        sim, steps = self._sea([(710.0, 350.0, 0.0, 0.0)], sailfish_capture_handling_time=0.5), []
+        sim.sailfish[0]._handling_timer = 3 * self.DT
+        for _ in range(3):
+            sim.sardines[0].position[:] = 710.0, 350.0
+            steps.append(self._eaten(sim))
+        self.assertEqual(steps, [[], [], [0]])
+        self.assertEqual(sim.stats_eat_blocked_by_handling, 2)
+
+    def test_a_touch_has_no_consequence(self):
+        """Touching without eating: the same energy, food, and timers as in an empty sea."""
+        rows = []
+        for place in ((705.0, 359.0), (900.0, 600.0)):
+            sim = self._sea([(*place, 0.0, 0.0)], sailfish_capture_handling_time=0.5)
+            for _ in range(5):
+                sim.sardines[0].position[:] = place
+                self.assertEqual(self._eaten(sim), [])
+            f = sim.sailfish[0]
+            rows.append((*(getattr(f.energy, k) for k in f.energy.__slots__), f.food_counter,
+                         f._handling_timer, f._burst_timer, f._burst_cooldown_timer, f.state,
+                         sim.stats_sardines_eaten, sim.stats_contested_captures))
+        self.assertEqual(rows[0], rows[1])
+
+    def test_movement_is_unchanged_until_a_catch_differs(self):
+        """The fish aim and choose as without the zone: all animals move alike up to the
+        first step in which different sardines are eaten."""
+        run = TestSailfishCaptureHandling()._school_run
+        common = dict(sailfish_capture_handling_time=0.5, num_sardines=200, num_sailfish=6,
+                      sailfish_capture_side_reach=12.0)
+        off = run(60, **common)
+        self.assertEqual(run(60, sailfish_mouth_side_reach=1.0, **common), off)
+        on = run(60, sailfish_mouth_front_reach=18.0, **common)
+        split = next(k for k in range(60) if off[k][1] != on[k][1])
+        self.assertGreater(split, 0)
+        self.assertGreater(sum(on[-1][1]), 0)
+        self.assertEqual(off[:split], on[:split])
+        sailfish_bytes = 6 * 4 * 8                      # fish x values x bytes
+        self.assertEqual(off[split][0][:sailfish_bytes], on[split][0][:sailfish_bytes])
+        self.assertLess(sum(on[split][1]), sum(off[split][1]))
+
+
 class TestPursuitTurnGain(_FleeingSardines):
     """Check how a sailfish turns to its target when ``sailfish_pursuit_turn_gain`` is above 1.
 
