@@ -17,6 +17,21 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-17: Optional side hold of fleeing sardines (under review; coordination task T0001, experiment exp87).
+  Why: with the escape angle, a sardine almost straight ahead of a sailfish changed its escape side whenever the fish's course swung across it, about twice a second at gain 3. The question was whether gain 3 keeps its advantage when the sardine holds its side instead. Off by default, so default behavior is unchanged.
+  What changed:
+
+  1. **The rule** — `turn_escape()` and `turn_escape_pairs()` in [sim/threat.py](sim/threat.py): with `sardine_escape_side_hold` H above 0 (degrees, at most 45; 12 under test), a sardine within H of the sailfish's course turns to the side toward which it is already swimming, and only then to the side on which it is. Outside H, and with H = 0, the escape angle works as before. The wake test still comes first. No random numbers, no memory.
+  2. **Three places** — sardine by sardine ([sim/sardine.py](sim/sardine.py)), NumPy batch ([sim/simulation.py](sim/simulation.py)), and graphics card ([sim/sardine_gpu.py](sim/sardine_gpu.py); its parameter block grows from 112 to 128 bytes).
+  3. **Setting** — [config/config.py](config/config.py), [config/config_io.py](config/config_io.py): 0 to 45, default 0. Bad values raise an error; in a saved file they fall back to the default.
+  4. **Menu** — [config/config_menu.py](config/config_menu.py): row "Side hold" below "Escape angle".
+  5. **Tests** — [tests/tests.py](tests/tests.py): `TestSardineEscapeSideHold` (14 tests).
+
+  Not changed: the escape angle, the wake test, when a sailfish is noticed, flight strength, speed, schooling, eating, sailfish. Without an escape angle the setting does nothing.
+  The 12 degrees come from model geometry, not from sardines.
+  Known effects at 12 (32 worlds of 150 s, one or eight sailfish, gain 1 and 3, seeds 1771-1774): the commanded escape side no longer switches at gain 3 with one fish and switches 87% less often with eight. Gain 3 keeps more than half of its lead in chosen catches per hungry minute (one fish 15.5 → 21.0; eight fish 11.8 → 16.8). But sardines become easier to catch at both gains: they often turn across the fish's track (9-12% of eligible steps at gain 1, 52-67% at gain 3, none at 0), survival within 60 px falls (gain 3: 74 → 44% with one fish, 80 → 69% with eight), and the outward speed of a sardine chased from behind turns negative at gain 3. So 12 is an experimental value under review, not a default.
+  Verified: 513/513 tests. At 0, step by step identical to commit fcffb8e in 9 cases (CPU, batch, GPU; 0, 1 and 8 sailfish); two exp84 worlds replayed identically; fixed scenes passed; an independent second analysis agreed on all 328 values. The menu row was tested but not checked in the real window.
+
 - 2026-12-17: Optional faster course correction of hunting sailfish.
   Why: a sailfish corrected small course errors with only part of its strength and was rarely lined up when its target came close. Off by default, so default behavior is unchanged.
   What changed:
@@ -724,6 +739,7 @@ Sardines:
 - Flee sailfish and active mouse predator.
 - `sardine_threat_rule` decides how near a sailfish must come: a fixed distance (default), or less for slow or for passing ones ([sim/threat.py](sim/threat.py)).
 - `sardine_escape_angle` (default 0 = straight away) turns the flight aside, away from the course of the sailfish.
+- `sardine_escape_side_hold` (default 0 = off; experimental) makes a sardine within that many degrees of the sailfish's course keep the side toward which it is swimming.
 - Eat algae, reproduce by `sardine_eat_threshold`, starve by `sardine_starvation_time`.
 - Track `hunger_timer`, `food_counter`, and `age` (seconds).
 

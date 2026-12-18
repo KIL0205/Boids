@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from sim.boid import Boid
-from sim.threat import notice_r2, turn_escape
+from sim.threat import notice_r2, side_hold, turn_escape
 from config.config import SimConfig
 from utils.vec2 import Vec2, wrap_delta
 
@@ -177,7 +177,8 @@ class Sardine(Boid):
             if _turned:
                 _angle  = math.radians(cfg.sardine_escape_angle)
                 _turn   = (float(self.velocity[0]), float(self.velocity[1]),
-                           math.cos(_angle), math.sin(_angle))
+                           math.cos(_angle), math.sin(_angle),
+                           side_hold(cfg.sardine_escape_side_hold))
 
             if _sf_nc > 2 * _sf_span and _sf_nr > 2 * _sf_span:
                 # Fast path — no visited-set needed (same guarantee as query()).

@@ -239,6 +239,25 @@ def validate_escape_angle(angle: float) -> None:
         raise ValueError(f"sardine_escape_angle must be from 0 to 90, got {angle!r}")
 
 
+def validate_escape_side_hold(hold: float) -> None:
+    """Check a value for ``SimConfig.sardine_escape_side_hold``.
+
+    Args:
+        hold: Proposed angle in degrees.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *hold* is not a real number, or is a bool.
+        ValueError: If *hold* is not from 0 to 45, or is NaN.
+    """
+    if isinstance(hold, bool) or not isinstance(hold, numbers.Real):
+        raise TypeError(f"sardine_escape_side_hold must be a number, got {hold!r}")
+    if not 0.0 <= hold <= 45.0:                                          # rejects NaN too
+        raise ValueError(f"sardine_escape_side_hold must be from 0 to 45, got {hold!r}")
+
+
 # Allowed range of each numeric energy setting: smallest value, whether it is
 # itself allowed, and largest value.  The upper bound of 1e6 units is far beyond any
 # sensible reserve; it keeps single steps from vanishing in rounding.
@@ -1378,6 +1397,16 @@ class SimConfig:
     # The mouse predator is not affected.  Takes effect at once when changed.
     sardine_escape_angle: float = 0.0
 
+    # Within how many degrees of a sailfish's course the sardine's own sideways motion,
+    # not its position, decides the side to which it turns (degrees).  0 = off: the side
+    # is decided by position unless the sardine lies within 0.06 degrees of the course
+    # (original rule, bit for bit).  No memory: the side changes again once the course
+    # is farther off than this.  Acts only if sardine_escape_angle is above 0; behind a
+    # sailfish the wake test decides first (sim/threat.py).  Experimental: 12 is the value
+    # under test, derived from the model's aiming, not measured.  Must be from 0 to 45.
+    # The mouse predator is not affected.  Takes effect at once when changed.
+    sardine_escape_side_hold: float = 0.0
+
     # Force weight on the sardine flee steer.  Must substantially exceed
     # weight_separation (2.0) so flight from predators overrides normal
     # personal-space rules.  Values around 15–25 produce strong but not
@@ -1825,7 +1854,8 @@ class SimConfig:
                 target-switching setting is out of range,
                 if ``sardine_threat_rule`` is unknown, if
                 ``radius_flee_near`` is not between 0 and 10,000, if
-                ``sardine_escape_angle`` is not between 0 and 90, if an energy
+                ``sardine_escape_angle`` is not between 0 and 90, if
+                ``sardine_escape_side_hold`` is not between 0 and 45, if an energy
                 setting is out of range, or if the energy marks do not fit
                 together.
             TypeError: If one of these settings has the wrong type.
@@ -1844,6 +1874,7 @@ class SimConfig:
         validate_threat_rule(self.sardine_threat_rule)
         validate_flee_near_radius(self.radius_flee_near)
         validate_escape_angle(self.sardine_escape_angle)
+        validate_escape_side_hold(self.sardine_escape_side_hold)
         for name in ENERGY_RANGES:
             validate_energy_setting(name, getattr(self, name))
         validate_energy_marks(self.sailfish_energy_hungry_below,

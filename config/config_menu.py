@@ -169,6 +169,10 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
               help_text="When sardines flee, they turn away from the course of "
                         "the sailfish by this many degrees. Experimental; 30 is "
                         "under test. At 0 they flee straight away from the fish."),
+    _MenuItem("Side hold",       "sardine_escape_side_hold", 1.0,   5.0,   0.0,   45.0,
+              help_text="Within this many degrees of the sailfish's course, a "
+                        "fleeing sardine keeps turning the way it already swims. "
+                        "Experimental; 12 is under test. 0 = off."),
     # Color
     _CycleItem("Color driver",   "sardine_color_driver", ("velocity", "age")),
     _CycleItem("Color palette",  "sardine_color_palette",

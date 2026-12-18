@@ -47,6 +47,23 @@ sailfish, to the side on which the sardine already is::
   Without any, it flees straight away.  No random numbers are drawn.
 * A sailfish that stands still has no course; nothing is turned.
 
+``sardine_escape_side_hold`` (degrees, 0 = off) widens the region straight ahead of the
+sailfish in which the sardine's own sideways motion, not its position, picks the side.
+With ``s = h x u`` and ``t = h x own velocity``, after the test for the wake:
+
+    if |s| > max(sin(hold), ON_COURSE)    side of s     (as with 0)
+    elif |t| > ON_COURSE                  side of t     (the sardine keeps its own way)
+    elif |s| > ON_COURSE                  side of s
+    else                                  straight away
+
+With 0 this is the rule above, bit for bit.  If the escape angle is at least ``hold``, it
+acts only ahead of the sailfish, within ``hold`` of its course; behind it the wake test
+decides first.  It does nothing if the escape angle is 0.  Nothing is remembered: a
+sailfish whose course swings past the limit changes the side again.  The value has no
+measured source; 12 degrees is under test because the sailfish aims at most about 11
+degrees ahead of a fleeing sardine.  ``t`` uses the velocity in px/s, as the original
+fallback did, so its sign is that of the sardine's heading.
+
 The turned vector still has length 1.  With several sailfish, each vector is turned for
 its own sailfish before they are added; that is not the same as turning the sum.  Nothing
 is remembered from step to step.
@@ -80,6 +97,19 @@ MIN_COURSE_SPEED: float = 1.0
 # (0.06 degrees, 0.1 px at 100 px).  Its own sideways speed must exceed the same number
 # (px/s) to decide the side.  Large enough for the 32-bit numbers of the graphics card.
 ON_COURSE: float = 1e-3
+
+
+def side_hold(degrees: float) -> float:
+    """Limit on ``|h x u|`` below which the sardine's own motion picks the side.
+
+    Args:
+        degrees: ``sardine_escape_side_hold``, 0 to 45.
+
+    Returns:
+        ``max(sin(degrees), ON_COURSE)``; ``ON_COURSE`` for 0, which is the original rule.
+        The function has no side effects.
+    """
+    return max(math.sin(math.radians(degrees)), ON_COURSE)
 
 
 def notice_r2(rule: str, vx: float, vy: float, ux: float, uy: float,
@@ -124,7 +154,7 @@ def notice_r2_pairs(rule: str, vx: np.ndarray, vy: np.ndarray, ux: np.ndarray,
 
 
 def turn_escape(ux: float, uy: float, vx: float, vy: float, own_vx: float, own_vy: float,
-                cos_a: float, sin_a: float) -> tuple[float, float]:
+                cos_a: float, sin_a: float, hold: float = ON_COURSE) -> tuple[float, float]:
     """Escape direction of a sardine from one sailfish, turned away from its course.
 
     Args:
@@ -134,6 +164,8 @@ def turn_escape(ux: float, uy: float, vx: float, vy: float, own_vx: float, own_v
         own_vx, own_vy: Velocity of the sardine (px/s).  Used only dead ahead.
         cos_a, sin_a: Cosine and sine of the escape angle, which is above 0 and at most
             90 degrees.  Callers handle 0 themselves.
+        hold: ``side_hold()`` of ``sardine_escape_side_hold``.  The default is the
+            original rule.
 
     Returns:
         (x, y) of the turned vector, of length 1.  The function has no side effects.
@@ -146,9 +178,11 @@ def turn_escape(ux: float, uy: float, vx: float, vy: float, own_vx: float, own_v
     if hx * ux + hy * uy <= -cos_a:                  # the turn would cross the wake
         return -hx, -hy
     side = hx * uy - hy * ux
-    if abs(side) <= ON_COURSE:
-        side = hx * own_vy - hy * own_vx
-        if abs(side) <= ON_COURSE:
+    if abs(side) <= hold:
+        own = hx * own_vy - hy * own_vx
+        if abs(own) > ON_COURSE:
+            side = own
+        elif abs(side) <= ON_COURSE:
             return ux, uy
     s = sin_a if side > 0.0 else -sin_a
     return cos_a * ux - s * uy, s * ux + cos_a * uy
@@ -156,13 +190,14 @@ def turn_escape(ux: float, uy: float, vx: float, vy: float, own_vx: float, own_v
 
 def turn_escape_pairs(ux: np.ndarray, uy: np.ndarray, vx: np.ndarray, vy: np.ndarray,
                       own_vx: np.ndarray, own_vy: np.ndarray,
-                      cos_a: float, sin_a: float) -> tuple[np.ndarray, np.ndarray]:
+                      cos_a: float, sin_a: float,
+                      hold: float = ON_COURSE) -> tuple[np.ndarray, np.ndarray]:
     """``turn_escape()`` for many sardine-sailfish pairs at once.
 
     Args:
         ux, uy, vx, vy, own_vx, own_vy: As in ``turn_escape()``, one entry per pair, all of
             one shape.
-        cos_a, sin_a: As in ``turn_escape()``.
+        cos_a, sin_a, hold: As in ``turn_escape()``.
 
     Returns:
         Two arrays of that shape, x and y.  The function has no side effects.
@@ -174,8 +209,9 @@ def turn_escape_pairs(ux: np.ndarray, uy: np.ndarray, vx: np.ndarray, vy: np.nda
     hy = vy / speed
     side = hx * uy - hy * ux
     own = hx * own_vy - hy * own_vx
-    side = np.where(np.abs(side) > ON_COURSE, side,
-                    np.where(np.abs(own) > ON_COURSE, own, 0.0))
+    side = np.where(np.abs(side) > hold, side,
+                    np.where(np.abs(own) > ON_COURSE, own,
+                             np.where(np.abs(side) > ON_COURSE, side, 0.0)))
     s = np.sign(side) * sin_a
     c = np.where(side != 0.0, cos_a, 1.0)
     wake = hx * ux + hy * uy <= -cos_a

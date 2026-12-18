@@ -27,7 +27,7 @@ from config.config import SimConfig
 from sim.capture import nearest_ahead
 from sim.energy import effort_cost
 from sim.spatial_hash import SpatialHash
-from sim.threat import notice_r2_pairs, turn_escape_pairs
+from sim.threat import notice_r2_pairs, side_hold, turn_escape_pairs
 
 if TYPE_CHECKING:
     from sim.boid import Boid
@@ -1143,6 +1143,7 @@ class Simulation:
                     away_x[i_s, i_f], away_y[i_s, i_f] = turn_escape_pairs(
                         away_x[i_s, i_f], away_y[i_s, i_f], sf_vx[i_f], sf_vy[i_f],
                         sv[i_s, 0], sv[i_s, 1], math.cos(angle), math.sin(angle),
+                        side_hold(cfg.sardine_escape_side_hold),
                     )
                 fvx = away_x.sum(axis=1)   # (N,) sum of the escape vectors
                 fvy = away_y.sum(axis=1)
