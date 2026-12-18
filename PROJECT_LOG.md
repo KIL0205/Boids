@@ -17,6 +17,22 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-18: Settings profiles on the command line (uncommitted; owner request).
+  `python main.py --config exp` (default) loads and saves `boids_overrides.json`, aligned on 2026-12-17 with the research reference A8K1F for every experimentally derived value; `--config sim` loads and saves `boids_overrides_backup_2026-12-17.json`, the everyday settings before that alignment. Saving in one profile never changes the other. A missing sim file stops the start; a missing exp file means the code defaults, as before. The window title shows the profile. [main.py](main.py) (`CONFIG_FILES`, `parse_args()`, `select_config()`); tests `TestMainConfigSwitch` (4). Verified: 531/531 tests. Both files are git-ignored.
+
+- 2026-12-17: Optional egg-shaped fear zone for sardines, with an optional trail (uncommitted; owner request, not a coordination task).
+  Why: the zone in which sardines notice a sailfish was a plain circle. The owner asked for a shape that follows the fish: a sardine in front more scared than one at the side, a smaller zone mainly at the sides, and, optionally, a tail that narrows along the fish's recent path. Off by default, so default behavior is unchanged.
+  What changed:
+
+  1. **The rule** — [sim/threat.py](sim/threat.py): with `sardine_fear_shape = "egg"` the zone reaches `sardine_fear_ahead` × `radius_flee` straight ahead (default 0.8; a nose node on the fish's course) and `sardine_fear_side` × `radius_flee` beside and behind the fish (default 0.5). With `sardine_fear_trail` (default off) a tail is added through eight nodes spaced evenly over the last `sardine_fear_trail_seconds` (default 1.5 s) of the fish's path, its radius narrowing evenly with age from the side radius to `sardine_fear_trail_end` × that radius (default 0.2). Between nodes the zone is every circle centred on the segment (a cone with round ends), tested in closed form. The egg replaces the circle once a fish has had a step; until then it keeps the circle. Only with `sardine_threat_rule = "distance"`; flight direction (straight away from the fish) and strength are unchanged; the mouse predator is unaffected.
+  2. **Record** — [sim/simulation.py](sim/simulation.py) `_update_fear_trails()`: once per step after the sailfish grid, rebuilds each fish's nodes (stored on the fish, [sim/sailfish.py](sim/sailfish.py)). Only with the trail on does it keep unwrapped places of each fish (about 90 entries at 60 steps/s), followed across the world edge and cleared when the trail or shape is switched off, on resize, and for a new fish.
+  3. **Three places** — sardine by sardine ([sim/sardine.py](sim/sardine.py); looks at every sailfish, since a tail can reach beyond the nearby grid cells), NumPy batch ([sim/simulation.py](sim/simulation.py)), and graphics card ([sim/sardine_gpu.py](sim/sardine_gpu.py); 35 values per sailfish instead of 4, the shape in the former `pad0` of the parameter block).
+  4. **Settings and menu** — [config/config.py](config/config.py), [config/config_io.py](config/config_io.py), [config/config_menu.py](config/config_menu.py): rows "Fear shape" (circle/egg), "Fear ahead" (0.3–1), "Fear side" (0.3–1), "Fear trail" (on/off), "Trail time" (0.1–5 s), "Trail end" (0–1). Bad values raise an error; in a saved file they fall back to the default.
+  5. **Tests** — [tests/tests.py](tests/tests.py): `TestSardineFearTrail` (14 tests), including the three versions against dense sampling of the zone with and without the trail.
+
+  The values are exploratory, not measured on sardines. Effects on hunting and survival were not measured.
+  Verified: 527/527 tests (GPU included). At the default, step by step identical to commit 862dc2e in five cases (sardine by sardine, batch, GPU; 0, 1 and 8 sailfish; 240 steps). On the saved settings (about 5,100 sardines, 12 sailfish, GPU) the step costs the same with the egg, with or without the trail. A fish at 80 px/s was noticed 112 px ahead and 70 px beside; behind 70 px without the trail, 93 px with it. Not yet looked at in the real window.
+
 - 2026-12-17: Optional side hold of fleeing sardines (under review; coordination task T0001, experiment exp87).
   Why: with the escape angle, a sardine almost straight ahead of a sailfish changed its escape side whenever the fish's course swung across it, about twice a second at gain 3. The question was whether gain 3 keeps its advantage when the sardine holds its side instead. Off by default, so default behavior is unchanged.
   What changed:
@@ -739,6 +755,7 @@ Sardines:
 - Flee sailfish and active mouse predator.
 - `sardine_threat_rule` decides how near a sailfish must come: a fixed distance (default), or less for slow or for passing ones ([sim/threat.py](sim/threat.py)).
 - `sardine_escape_angle` (default 0 = straight away) turns the flight aside, away from the course of the sailfish.
+- `sardine_fear_shape` (default "circle"; experimental "egg") makes the zone in which a sailfish is noticed farthest ahead and narrower beside it (`sardine_fear_ahead`, `sardine_fear_side`); `sardine_fear_trail` (default off) adds a tail along its recent path that narrows with age.
 - `sardine_escape_side_hold` (default 0 = off; experimental) makes a sardine within that many degrees of the sailfish's course keep the side toward which it is swimming.
 - Eat algae, reproduce by `sardine_eat_threshold`, starve by `sardine_starvation_time`.
 - Track `hunger_timer`, `food_counter`, and `age` (seconds).

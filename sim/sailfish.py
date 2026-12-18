@@ -210,6 +210,12 @@ class Sailfish(Boid):
         disable sailfish-to-sailfish flocking (used by unit tests).
     """
 
+    # Fear zone for sardine_fear_shape "egg" (sim/threat.py): nodes relative to the
+    # fish and the squared reach of the zone, set by Simulation once per step.  None
+    # until then: the zone is the circle alone.
+    _fear_nodes: tuple[float, ...] | None = None
+    _fear_reach2: float = 0.0
+
     # ------------------------------------------------------------------ #
     # State machine definition                                             #
     # ------------------------------------------------------------------ #

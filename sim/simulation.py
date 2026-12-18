@@ -27,7 +27,8 @@ from config.config import SimConfig
 from sim.capture import nearest_ahead
 from sim.energy import effort_cost
 from sim.spatial_hash import SpatialHash
-from sim.threat import notice_r2_pairs, side_hold, turn_escape_pairs
+from sim.threat import (FEAR_TRAIL_NODES, in_trail_pairs, notice_r2_pairs, side_hold,
+                        trail_nodes, turn_escape_pairs)
 
 if TYPE_CHECKING:
     from sim.boid import Boid
@@ -230,6 +231,10 @@ class Simulation:
         self._gpu_backend = None
         self._gpu_init_tried: bool = False
 
+        # Recent places of each sailfish for sardine_fear_trail: id(fish) ->
+        # (fish, deque of (time, x, y) with x and y unwrapped).  Empty otherwise.
+        self._fear_history: dict[int, tuple[object, collections.deque]] = {}
+
         # ── Population history (for 'd'-key graph overlay) ────────────
         # Sampled at ~1 Hz of simulated time; deque cap prevents unbounded
         # growth.  Each entry is (sim_time, n_sardines, n_sailfish, n_algae).
@@ -403,6 +408,7 @@ class Simulation:
         _sf_insert = _sf_grid.insert
         for sf in self.sailfish:
             _sf_insert(sf)
+        self._update_fear_trails()
 
         # 1c — rebuild algae grid (algae only)
         _algae_grid = self._algae_grid
@@ -976,6 +982,58 @@ class Simulation:
             self._s_vel = np.zeros((cap, 2), dtype=np.float64)
             self._s_acc = np.zeros((cap, 2), dtype=np.float64)
 
+    def _update_fear_trails(self) -> None:
+        """Rebuild each sailfish's fear zone and, with the trail, record its path.
+
+        Runs once per step, after the sailfish grid has set ``_gx`` and ``_gy``
+        (sim/threat.py).  Does nothing but forget old records unless
+        ``sardine_fear_shape`` is ``"egg"``; without ``sardine_fear_trail`` no path is
+        kept and the zone is the egg alone.
+
+        Returns:
+            None.  Sets ``_fear_nodes`` and ``_fear_reach2`` on every sailfish.
+        """
+        cfg = self.config
+        if cfg.sardine_fear_shape != "egg":
+            self._fear_history.clear()
+            return
+        now = self.sim_time
+        if not cfg.sardine_fear_trail:
+            self._fear_history.clear()
+            for sf in self.sailfish:
+                sf._fear_nodes, sf._fear_reach2 = trail_nodes(
+                    ((now, sf._gx, sf._gy),), now, 1.0, float(cfg.radius_flee), 1.0,
+                    cfg.sardine_fear_side, sf._gvx, sf._gvy, cfg.sardine_fear_ahead)
+            return
+        W = float(cfg.window_width)
+        H = float(cfg.window_height)
+        keep = cfg.sardine_fear_trail_seconds
+        old = self._fear_history
+        new: dict[int, tuple[object, collections.deque]] = {}
+        for sf in self.sailfish:
+            entry = old.get(id(sf))
+            if entry is None or entry[0] is not sf:
+                hist = collections.deque([(now, sf._gx, sf._gy)])
+            else:
+                hist = entry[1]
+                t_last, ux, uy = hist[-1]
+                dx = sf._gx - ux
+                dy = sf._gy - uy
+                dx -= W * round(dx / W)       # shortest way, across the edge if need be
+                dy -= H * round(dy / H)
+                if now > t_last:
+                    hist.append((now, ux + dx, uy + dy))
+                else:                         # no time has passed: replace the entry
+                    hist[-1] = (now, ux + dx, uy + dy)
+                # Keep one entry at least as old as the trail, for interpolation.
+                while len(hist) > 2 and hist[1][0] <= now - keep:
+                    hist.popleft()
+            new[id(sf)] = (sf, hist)
+            sf._fear_nodes, sf._fear_reach2 = trail_nodes(
+                hist, now, keep, float(cfg.radius_flee), cfg.sardine_fear_trail_end,
+                cfg.sardine_fear_side, sf._gvx, sf._gvy, cfg.sardine_fear_ahead)
+        self._fear_history = new
+
     def _batch_compute_sardine_forces(self) -> None:
         """Phase 4C: compute all sardine forces via numpy cell-bucket vectorisation.
 
@@ -1118,6 +1176,24 @@ class Simulation:
                 dy_sf[_m] += H
             d2_sf = dx_sf * dx_sf + dy_sf * dy_sf   # (N, S)
             in_flee = (d2_sf <= flee_r2) & (d2_sf > _EPS2)
+            if (cfg.sardine_fear_shape == "egg"
+                    and cfg.sardine_threat_rule == "distance"):
+                # Fish with a fear zone: its egg replaces the circle (sim/threat.py).
+                # Fish without one yet keep the circle.
+                has = np.array([sf._fear_nodes is not None for sf in self.sailfish])
+                if has.any():
+                    reach2 = np.array([sf._fear_reach2 for sf in self.sailfish])
+                    in_flee[:, has] = False
+                    cand = has & (d2_sf <= reach2) & (d2_sf > _EPS2)
+                    if cand.any():
+                        nodes = np.array([
+                            sf._fear_nodes if sf._fear_nodes is not None
+                            else (0.0,) * (3 * FEAR_TRAIL_NODES)
+                            for sf in self.sailfish
+                        ])
+                        i_s, i_f = np.nonzero(cand)
+                        in_flee[i_s, i_f] = in_trail_pairs(
+                            dx_sf[i_s, i_f], dy_sf[i_s, i_f], nodes[i_f])
             if cfg.sardine_threat_rule != "distance" and in_flee.any():
                 # Drop the pairs in which the sailfish is too far away for its
                 # motion to be noticed (sim/threat.py).
@@ -1849,6 +1925,9 @@ class Simulation:
             agent._config = new_config
             agent._W  = W;  agent._H  = H
             agent._hw = hw; agent._hh = hh
+
+        # Fear trails measured in the old world would be bent by the new wrap.
+        self._fear_history.clear()
 
         # Resize the three spatial hashes; they rebuild from scratch each frame.
         self._grid.resize(W, H)

@@ -73,8 +73,39 @@ doi:10.1038/s42003-024-07267-2).  In their model of a school under attack, 30 de
 the predator furthest away; it is not a measured angle.  The rule here is a simplified
 adaptation of theirs and not calibrated.
 
+Shape
+-----
+``sardine_fear_shape`` decides where a sailfish is noticed under the ``"distance"`` rule.
+``"circle"`` is the original: within ``F`` of the fish.  ``"egg"`` reaches farther ahead of
+the fish than to its sides.  With ``A`` = ``sardine_fear_ahead`` * ``F``, ``S`` =
+``sardine_fear_side`` * ``F``::
+
+    nose        S/2 radius, max(0, A - S/2) ahead of the fish along its course: the
+                zone reaches A straight ahead (S if that is more)
+    node 0      the fish, radius S: the zone reaches S beside and behind it
+    segment     the circles centred on it, their radius changing evenly from one end
+                to the other: a cone with round ends, so the outline has no dents
+
+``sardine_fear_trail`` (off by default) adds a tail along the path the fish swam during
+the last ``T`` = ``sardine_fear_trail_seconds``, with ``e`` = ``sardine_fear_trail_end``::
+
+    node j      the fish's place j/8 * T seconds ago, j = 1 to 8
+    radius j    S * (1 - (1 - e) * j / 8)
+
+Without the trail all eight path nodes lie on the fish and add nothing.  A fish slower
+than ``MIN_COURSE_SPEED`` has no course: its nose stays on it.  The path is followed
+across the world edge.  Where the record is shorter than ``T`` (a new fish, the trail
+just switched on, the window resized), the older nodes stay at the oldest place.  Escape
+direction and strength are unchanged: a sardine flees straight away from the fish, not
+from the trail.  Nothing here reads the state or target of a sailfish.  All numbers are
+exploratory, not measured on sardines.
+
 Versions
 --------
+The test for the egg exists three times as well: ``in_trail()``, ``in_trail_pairs()`` and the
+shader; ``trail_nodes()`` builds the nodes for all of them, once per step.
+``TestSardineFearTrail`` compares them.
+
 Both rules exist three times, for three ways of computing sardine forces: here for one pair
 (``notice_r2()``, ``turn_escape()``) and for NumPy arrays (``notice_r2_pairs()``,
 ``turn_escape_pairs()``), and in the WGSL shader in sim/sardine_gpu.py.
@@ -97,6 +128,136 @@ MIN_COURSE_SPEED: float = 1.0
 # (0.06 degrees, 0.1 px at 100 px).  Its own sideways speed must exceed the same number
 # (px/s) to decide the side.  Large enough for the 32-bit numbers of the graphics card.
 ON_COURSE: float = 1e-3
+
+
+# Nodes of a fear trail: the nose ahead of the fish, the fish, and 8 along its path.
+FEAR_TRAIL_NODES: int = 10
+
+
+def trail_nodes(history, now: float, seconds: float, radius: float, end_fraction: float,
+                side: float = 1.0, vx: float = 0.0, vy: float = 0.0,
+                ahead: float = 1.0) -> tuple[tuple[float, ...], float]:
+    """Nodes of one sailfish's fear zone, relative to the fish.
+
+    Args:
+        history: Places of the fish as (time, x, y), oldest first, the last one now.
+            x and y are unwrapped: they continue across the world edge.
+        now: Simulated time of the last entry (s).
+        seconds: ``sardine_fear_trail_seconds``.
+        radius: ``radius_flee`` (px).
+        end_fraction: ``sardine_fear_trail_end``.
+        side: ``sardine_fear_side``.
+        vx, vy: Velocity of the fish (px/s), giving its course.
+        ahead: ``sardine_fear_ahead``.
+
+    Returns:
+        ``(nodes, reach2)``.  *nodes* holds ``FEAR_TRAIL_NODES`` triples (x, y, radius),
+        flat, with x and y measured from the fish: the nose, the fish (0, 0), then the
+        path.  *reach2* is the square of the farthest distance from the fish at which the
+        zone reaches.  The function has no side effects.
+    """
+    _, hx, hy = history[-1]
+    side_r = radius * side
+    nose_r = 0.5 * side_r
+    speed = math.sqrt(vx * vx + vy * vy)
+    lead = max(0.0, radius * ahead - nose_r) / speed if speed >= MIN_COURSE_SPEED else 0.0
+    nodes: list[float] = [vx * lead, vy * lead, nose_r]
+    reach = max(lead * speed + nose_r, side_r)
+    path = FEAR_TRAIL_NODES - 1
+    last = path - 1
+    k = len(history) - 1          # index of the newer of the two entries around a node
+    for j in range(path):
+        age = seconds * j / last
+        t = now - age
+        while k > 0 and history[k - 1][0] > t:
+            k -= 1
+        if k == 0:
+            _, x, y = history[0]          # the record ends here
+        else:
+            t0, x0, y0 = history[k - 1]
+            t1, x1, y1 = history[k]
+            f = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
+            x = x0 + (x1 - x0) * f
+            y = y0 + (y1 - y0) * f
+        r = side_r * (1.0 - (1.0 - end_fraction) * j / last)
+        rx, ry = x - hx, y - hy
+        nodes += (rx, ry, r)
+        reach = max(reach, math.sqrt(rx * rx + ry * ry) + r)
+    return tuple(nodes), reach * reach
+
+
+def in_trail(dx: float, dy: float, nodes: tuple[float, ...]) -> bool:
+    """Whether a sardine lies within a fear trail.
+
+    Args:
+        dx, dy: From the sailfish to the sardine (px), across the world edge if shorter.
+        nodes: From ``trail_nodes()``.
+
+    Returns:
+        True if the point lies within a circle centred on one of the segments.  The
+        function has no side effects.
+
+    Along a segment of length L, at distance x from its first node, the sardine is
+    ``sqrt((s - x)² + q²)`` away and the radius is ``ra + b·x``, with ``s`` and ``q`` its
+    coordinates along and across the segment and ``b`` the change of radius per pixel.
+    The difference is convex in x, so its least value over [0, L] lies at the free minimum
+    ``s + b·q / sqrt(1 - b²)``, clipped to the segment; if |b| >= 1 one end circle holds
+    the other and the end with the larger radius decides.
+    """
+    for j in range(0, 3 * (FEAR_TRAIL_NODES - 1), 3):
+        ax, ay, ar, bx, by, br = nodes[j:j + 6]
+        px, py = dx - ax, dy - ay
+        ex, ey = bx - ax, by - ay
+        l2 = ex * ex + ey * ey
+        if l2 <= 1e-12:
+            r = max(ar, br)
+            if px * px + py * py <= r * r:
+                return True
+            continue
+        length = math.sqrt(l2)
+        ux, uy = ex / length, ey / length
+        along = px * ux + py * uy
+        across = abs(px * uy - py * ux)
+        b = (br - ar) / length
+        if b * b < 1.0:
+            x = min(length, max(0.0, along + b * across / math.sqrt(1.0 - b * b)))
+        else:
+            x = length if b > 0.0 else 0.0
+        r = ar + b * x
+        if (along - x) ** 2 + across * across <= r * r:
+            return True
+    return False
+
+
+def in_trail_pairs(dx: np.ndarray, dy: np.ndarray, nodes: np.ndarray) -> np.ndarray:
+    """``in_trail()`` for many sardine-sailfish pairs at once.
+
+    Args:
+        dx, dy: Shape (M,), from each sailfish to its sardine.
+        nodes: Shape (M, 3 * FEAR_TRAIL_NODES), the nodes of each pair's sailfish.
+
+    Returns:
+        Boolean array of shape (M,).  The function has no side effects.
+    """
+    nd = nodes.reshape(len(dx), FEAR_TRAIL_NODES, 3)
+    ax, ay, ar, br = nd[:, :-1, 0], nd[:, :-1, 1], nd[:, :-1, 2], nd[:, 1:, 2]
+    ex, ey = nd[:, 1:, 0] - ax, nd[:, 1:, 1] - ay
+    px, py = dx[:, None] - ax, dy[:, None] - ay
+    l2 = ex * ex + ey * ey
+    long = l2 > 1e-12
+    length = np.sqrt(np.where(long, l2, 1.0))
+    ux, uy = ex / length, ey / length
+    along = px * ux + py * uy
+    across = np.abs(px * uy - py * ux)
+    b = (br - ar) / length
+    steep = b * b >= 1.0
+    free = along + b * across / np.sqrt(np.where(steep, 1.0, 1.0 - b * b))
+    x = np.where(steep, np.where(b > 0.0, length, 0.0), np.clip(free, 0.0, length))
+    r = ar + b * x
+    hit = (along - x) ** 2 + across * across <= r * r
+    point = np.maximum(ar, br)
+    hit_point = px * px + py * py <= point * point
+    return np.where(long, hit, hit_point).any(axis=1)
 
 
 def side_hold(degrees: float) -> float:

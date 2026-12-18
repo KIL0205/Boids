@@ -42,7 +42,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from sim.threat import MIN_COURSE_SPEED, ON_COURSE, REFERENCE_SPEED, side_hold
+from sim.threat import (FEAR_TRAIL_NODES, MIN_COURSE_SPEED, ON_COURSE, REFERENCE_SPEED,
+                        side_hold)
 
 if TYPE_CHECKING:
     from config.config import SimConfig
@@ -64,8 +65,12 @@ _MAX_SAILFISH: int = 32
 # Workgroup size — must match @workgroup_size in WGSL.
 _WORKGROUP_SIZE: int = 64
 
-# Values per sailfish in its buffer: x, y, vx, vy.
-_SAILFISH_VALUES: int = 4
+# Values per sailfish in its buffer: x, y, vx, vy, the squared reach of its fear trail,
+# and the trail's nodes as (x, y, radius) relative to the fish (sim/threat.py).
+_SAILFISH_VALUES: int = 5 + 3 * FEAR_TRAIL_NODES
+
+# Number the shader uses for each ``sardine_fear_shape``.
+_FEAR_SHAPE_IDS: dict[str, int] = {"circle": 0, "egg": 1}
 
 # Number the shader uses for each ``sardine_threat_rule``.
 _THREAT_RULE_IDS: dict[str, int] = {"distance": 0, "speed": 1, "approach": 2}
@@ -78,6 +83,8 @@ _PARAMS_SIZE: int = 128
 _WGSL: str = f"""
 const MIN_COURSE_SPEED: f32 = {MIN_COURSE_SPEED};
 const ON_COURSE:        f32 = {ON_COURSE};
+const SF_STRIDE:        u32 = {_SAILFISH_VALUES}u;
+const TRAIL_NODES:      u32 = {FEAR_TRAIL_NODES}u;
 """ + r"""
 // Sardine flocking forces — WebGPU compute shader.
 //
@@ -121,9 +128,9 @@ struct Params {
     threat_speed:    f32,   // speed at which a sailfish is noticed at the full radius
     escape_cos:      f32,   // cosine and sine of sardine_escape_angle;
     escape_sin:      f32,   //   sine 0 = flee straight away (sim/threat.py)
-    // --- offset 112: 4 x f32 (16 bytes) ---
+    // --- offset 112: f32 + u32 + 2 x f32 (16 bytes) ---
     escape_hold:     f32,   // side_hold() of sardine_escape_side_hold (sim/threat.py)
-    pad0:            f32,
+    fear_shape:      u32,   // 0 = circle, 1 = egg (sim/threat.py)
     pad1:            f32,
     pad2:            f32,
 };
@@ -132,12 +139,51 @@ struct Params {
 @group(0) @binding(1) var<storage, read>       vel_buf:     array<f32>; // (n*2): vx,vy interleaved
 @group(0) @binding(2) var<storage, read>       cell_starts: array<u32>; // (nc*nr)
 @group(0) @binding(3) var<storage, read>       cell_counts: array<u32>; // (nc*nr)
-@group(0) @binding(4) var<storage, read>       sf_buf:      array<f32>; // (n_sailfish*4): x,y,vx,vy
+@group(0) @binding(4) var<storage, read>       sf_buf:      array<f32>; // (n_sailfish*SF_STRIDE): x,y,vx,vy,reach2,nodes
 @group(0) @binding(5) var<uniform>             params:      Params;
 @group(0) @binding(6) var<storage, read_write> out_acc:     array<f32>; // (n*2): ax,ay interleaved
 
 const EPS:  f32 = 1e-9;
 const EPS2: f32 = 1e-18;
+
+// Same as in_trail() in sim/threat.py: is (dx, dy), from the fish to the sardine, within a
+// circle centred on one segment of the fear trail whose nodes (x, y, radius) start at
+// sf_buf[base]?
+fn in_trail(base: u32, dx: f32, dy: f32) -> bool {
+    for (var j = 0u; j + 1u < TRAIL_NODES; j++) {
+        let a = base + j * 3u;
+        let ar = sf_buf[a + 2u];
+        let br = sf_buf[a + 5u];
+        let px = dx - sf_buf[a];
+        let py = dy - sf_buf[a + 1u];
+        let ex = sf_buf[a + 3u] - sf_buf[a];
+        let ey = sf_buf[a + 4u] - sf_buf[a + 1u];
+        let l2 = ex * ex + ey * ey;
+        if l2 <= 1e-12 {
+            let r = max(ar, br);
+            if px * px + py * py <= r * r { return true; }
+            continue;
+        }
+        let len = sqrt(l2);
+        let ux = ex / len;
+        let uy = ey / len;
+        let along = px * ux + py * uy;
+        let across = abs(px * uy - py * ux);
+        let b = (br - ar) / len;
+        var x: f32;
+        if b * b < 1.0 {
+            x = clamp(along + b * across / sqrt(1.0 - b * b), 0.0, len);
+        } else if b > 0.0 {
+            x = len;
+        } else {
+            x = 0.0;
+        }
+        let r = ar + b * x;
+        let ox = along - x;
+        if ox * ox + across * across <= r * r { return true; }
+    }
+    return false;
+}
 
 // Same as turn_escape() in sim/threat.py: u = unit vector from the sailfish to the sardine,
 // v = velocity of the sailfish, own = velocity of the sardine.
@@ -185,8 +231,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var flee_y: f32 = 0.0;
         var any_flee: bool = false;
         for (var s = 0u; s < params.n_sailfish; s++) {
-            let sf_x = sf_buf[s * 4u];
-            let sf_y = sf_buf[s * 4u + 1u];
+            let sf_x = sf_buf[s * SF_STRIDE];
+            let sf_y = sf_buf[s * SF_STRIDE + 1u];
             var dx = my_x - sf_x;
             var dy = my_y - sf_y;
             // Toroidal correction
@@ -195,12 +241,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if dy >  hh { dy -= H; }
             if dy < -hh { dy += H; }
             let d2 = dx * dx + dy * dy;
-            if d2 > EPS2 && d2 <= params.flee_r2 {
+            var inside = d2 <= params.flee_r2;
+            // A fish with an egg-shaped zone (reach above 0): it replaces the circle.
+            let reach2 = sf_buf[s * SF_STRIDE + 4u];
+            if params.fear_shape == 1u && params.threat_rule == 0u && reach2 > 0.0 {
+                inside = d2 <= reach2 && in_trail(s * SF_STRIDE + 5u, dx, dy);
+            }
+            if d2 > EPS2 && inside {
                 let inv_d = 1.0 / sqrt(max(d2, EPS2));
                 // Rules that look at the sailfish's motion: noticed from less far.
                 if params.threat_rule != 0u {
-                    let sf_vx = sf_buf[s * 4u + 2u];
-                    let sf_vy = sf_buf[s * 4u + 3u];
+                    let sf_vx = sf_buf[s * SF_STRIDE + 2u];
+                    let sf_vy = sf_buf[s * SF_STRIDE + 3u];
                     var notice_r2: f32;
                     if params.threat_rule == 1u {
                         let v = sqrt(sf_vx * sf_vx + sf_vy * sf_vy);
@@ -214,7 +266,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 if params.escape_sin > 0.0 {
                     let e = turn_escape(vec2<f32>(dx, dy) * inv_d,
-                                        vec2<f32>(sf_buf[s * 4u + 2u], sf_buf[s * 4u + 3u]),
+                                        vec2<f32>(sf_buf[s * SF_STRIDE + 2u], sf_buf[s * SF_STRIDE + 3u]),
                                         vec2<f32>(my_vx, my_vy));
                     flee_x += e.x;
                     flee_y += e.y;
@@ -388,9 +440,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 """
 
 # Params struct format for struct.pack (little-endian, no implicit padding).
-# 28 fields × 4 bytes = 112 bytes = 7 × 16 → valid WGSL uniform alignment.
+# 32 fields × 4 bytes = 128 bytes = 8 × 16 → valid WGSL uniform alignment.
 # Field order MUST match the WGSL Params struct exactly.
-_PARAMS_FMT: str = "<4I4f4f4ffI2f2fII4f4f"
+_PARAMS_FMT: str = "<4I4f4f4ffI2f2fII4ffI2f"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -574,6 +626,7 @@ class SardineGPUBackend:
         mouse_flee_w: float, mouse_active: int,
         threat_rule: int, near_r2: float, escape_angle: float,
         escape_hold: float = ON_COURSE,
+        fear_shape: int = 0,
     ) -> bytes:
         return struct.pack(
             _PARAMS_FMT,
@@ -591,8 +644,8 @@ class SardineGPUBackend:
             mouse_r2, mouse_flee_w, mouse_active, threat_rule,
             # offset 96: 4 × f32
             near_r2, REFERENCE_SPEED, math.cos(escape_angle), math.sin(escape_angle),
-            # offset 112: 4 × f32
-            escape_hold, 0.0, 0.0, 0.0,
+            # offset 112: f32, u32, f32, f32
+            escape_hold, fear_shape, 0.0, 0.0,
         )
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -642,9 +695,13 @@ class SardineGPUBackend:
 
         # ── Pack sailfish positions and velocities ─────────────────────────
         n_sf   = min(len(sailfish_list), _MAX_SAILFISH)
-        sf_arr = np.empty((n_sf, _SAILFISH_VALUES), dtype=np.float32)
+        sf_arr = np.zeros((n_sf, _SAILFISH_VALUES), dtype=np.float32)
+        fear_shape = _FEAR_SHAPE_IDS[cfg.sardine_fear_shape]
         for si, sf in enumerate(sailfish_list[:n_sf]):
-            sf_arr[si] = sf._gx, sf._gy, sf._gvx, sf._gvy
+            sf_arr[si, :4] = sf._gx, sf._gy, sf._gvx, sf._gvy
+            if fear_shape and sf._fear_nodes is not None:
+                sf_arr[si, 4] = sf._fear_reach2
+                sf_arr[si, 5:] = sf._fear_nodes
 
         # ── Determine mouse predator state ────────────────────────────────
         ms = mouse_stimulus
@@ -686,6 +743,7 @@ class SardineGPUBackend:
             near_r2=float(cfg.radius_flee_near) ** 2,
             escape_angle=math.radians(cfg.sardine_escape_angle),
             escape_hold=side_hold(cfg.sardine_escape_side_hold),
+            fear_shape=fear_shape,
         )
 
         # ── Upload to GPU ─────────────────────────────────────────────────

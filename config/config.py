@@ -162,6 +162,108 @@ def validate_threat_rule(rule: str) -> None:
             f"sardine_threat_rule must be one of {SARDINE_THREAT_RULES}, got {rule!r}")
 
 
+# Shapes of the zone in which a sardine notices a sailfish (sim/threat.py).
+SARDINE_FEAR_SHAPES: tuple[str, ...] = ("circle", "egg")
+
+
+def validate_fear_shape(shape: str) -> None:
+    """Check a value for ``SimConfig.sardine_fear_shape``.
+
+    Args:
+        shape: Proposed shape name.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *shape* is not a string.
+        ValueError: If *shape* is not one of ``SARDINE_FEAR_SHAPES``.
+    """
+    if not isinstance(shape, str):
+        raise TypeError(f"sardine_fear_shape must be a str, got {shape!r}")
+    if shape not in SARDINE_FEAR_SHAPES:
+        raise ValueError(
+            f"sardine_fear_shape must be one of {SARDINE_FEAR_SHAPES}, got {shape!r}")
+
+
+def validate_fear_trail_seconds(seconds: float) -> None:
+    """Check a value for ``SimConfig.sardine_fear_trail_seconds``.
+
+    Args:
+        seconds: Proposed length of the trail in seconds of the sailfish's path.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *seconds* is not a real number, or is a bool.
+        ValueError: If *seconds* is not from 0.1 to 5, or is NaN.
+    """
+    if isinstance(seconds, bool) or not isinstance(seconds, numbers.Real):
+        raise TypeError(f"sardine_fear_trail_seconds must be a number, got {seconds!r}")
+    if not 0.1 <= seconds <= 5.0:                                        # rejects NaN too
+        raise ValueError(
+            f"sardine_fear_trail_seconds must be from 0.1 to 5, got {seconds!r}")
+
+
+def validate_fear_trail_end(fraction: float) -> None:
+    """Check a value for ``SimConfig.sardine_fear_trail_end``.
+
+    Args:
+        fraction: Proposed radius at the end of the trail, as a fraction of radius_flee.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *fraction* is not a real number, or is a bool.
+        ValueError: If *fraction* is not from 0 to 1, or is NaN.
+    """
+    if isinstance(fraction, bool) or not isinstance(fraction, numbers.Real):
+        raise TypeError(f"sardine_fear_trail_end must be a number, got {fraction!r}")
+    if not 0.0 <= fraction <= 1.0:                                       # rejects NaN too
+        raise ValueError(f"sardine_fear_trail_end must be from 0 to 1, got {fraction!r}")
+
+
+def validate_fear_ahead(fraction: float) -> None:
+    """Check a value for ``SimConfig.sardine_fear_ahead``.
+
+    Args:
+        fraction: Proposed reach straight ahead of a sailfish, as a fraction of
+            radius_flee.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *fraction* is not a real number, or is a bool.
+        ValueError: If *fraction* is not from 0.3 to 1, or is NaN.
+    """
+    if isinstance(fraction, bool) or not isinstance(fraction, numbers.Real):
+        raise TypeError(f"sardine_fear_ahead must be a number, got {fraction!r}")
+    if not 0.3 <= fraction <= 1.0:                                       # rejects NaN too
+        raise ValueError(f"sardine_fear_ahead must be from 0.3 to 1, got {fraction!r}")
+
+
+def validate_fear_side(fraction: float) -> None:
+    """Check a value for ``SimConfig.sardine_fear_side``.
+
+    Args:
+        fraction: Proposed reach beside a sailfish, as a fraction of radius_flee.
+
+    Returns:
+        None.  The function has no side effects.
+
+    Raises:
+        TypeError: If *fraction* is not a real number, or is a bool.
+        ValueError: If *fraction* is not from 0.3 to 1, or is NaN.
+    """
+    if isinstance(fraction, bool) or not isinstance(fraction, numbers.Real):
+        raise TypeError(f"sardine_fear_side must be a number, got {fraction!r}")
+    if not 0.3 <= fraction <= 1.0:                                       # rejects NaN too
+        raise ValueError(f"sardine_fear_side must be from 0.3 to 1, got {fraction!r}")
+
+
 def validate_flee_near_radius(radius: float) -> None:
     """Check a value for ``SimConfig.radius_flee_near``.
 
@@ -1407,6 +1509,42 @@ class SimConfig:
     # The mouse predator is not affected.  Takes effect at once when changed.
     sardine_escape_side_hold: float = 0.0
 
+    # Shape of the zone in which a sardine notices a sailfish (sim/threat.py):
+    #   "circle" — radius_flee around the sailfish (original rule).
+    #   "egg"    — sardine_fear_ahead * radius_flee straight ahead of the fish and
+    #              sardine_fear_side * radius_flee beside and behind it, so a sardine in
+    #              front notices the fish from farther than one at its side.  With
+    #              sardine_fear_trail, a tail along the fish's recent path is added.
+    # Changes only where a sailfish is noticed: sardines still flee straight away from
+    # the fish itself, with the same strength.  Acts only with sardine_threat_rule
+    # "distance"; the other rules keep their own zone.  The mouse predator is not
+    # affected.  Experimental: the values are not measured on sardines.
+    sardine_fear_shape: str = "circle"
+
+    # Reach of the "egg" straight ahead of the sailfish, as a fraction of radius_flee.
+    # Below sardine_fear_side it has no effect: the zone then reaches as far ahead as
+    # beside the fish.  0.3 to 1.
+    sardine_fear_ahead: float = 0.8
+
+    # Reach of the "egg" beside and behind the sailfish, as a fraction of radius_flee;
+    # the trail, if on, starts with this radius.  0.3 to 1.
+    sardine_fear_side: float = 0.5
+
+    # Off (default): the "egg" alone.  On: the egg also has a tail that follows the
+    # path the fish swam during the last sardine_fear_trail_seconds, narrowing evenly
+    # with the age of the path down to sardine_fear_trail_end * the side radius, so the
+    # zone bends with the fish's course.  Only with sardine_fear_shape "egg".
+    sardine_fear_trail: bool = False
+
+    # How far back along the sailfish's path the trail reaches (seconds of swimming).
+    # At 150 px/s, 1.5 s is a tail of about 225 px.  0.1 to 5.  Just after the trail
+    # is switched on, or a fish appears, the tail is shorter.
+    sardine_fear_trail_seconds: float = 1.5
+
+    # Radius at the end of the trail, as a fraction of the side radius.  1 = no
+    # narrowing (a sausage), 0 = the tail ends in a point.  0 to 1.
+    sardine_fear_trail_end: float = 0.2
+
     # Force weight on the sardine flee steer.  Must substantially exceed
     # weight_separation (2.0) so flight from predators overrides normal
     # personal-space rules.  Values around 15–25 produce strong but not
@@ -1855,7 +1993,12 @@ class SimConfig:
                 if ``sardine_threat_rule`` is unknown, if
                 ``radius_flee_near`` is not between 0 and 10,000, if
                 ``sardine_escape_angle`` is not between 0 and 90, if
-                ``sardine_escape_side_hold`` is not between 0 and 45, if an energy
+                ``sardine_escape_side_hold`` is not between 0 and 45, if
+                ``sardine_fear_shape`` is unknown, if
+                ``sardine_fear_trail_seconds`` is not between 0.1 and 5, if
+                ``sardine_fear_trail_end`` is not between 0 and 1, if
+                ``sardine_fear_side`` or ``sardine_fear_ahead`` is not between 0.3
+                and 1, if an energy
                 setting is out of range, or if the energy marks do not fit
                 together.
             TypeError: If one of these settings has the wrong type.
@@ -1875,6 +2018,11 @@ class SimConfig:
         validate_flee_near_radius(self.radius_flee_near)
         validate_escape_angle(self.sardine_escape_angle)
         validate_escape_side_hold(self.sardine_escape_side_hold)
+        validate_fear_shape(self.sardine_fear_shape)
+        validate_fear_trail_seconds(self.sardine_fear_trail_seconds)
+        validate_fear_trail_end(self.sardine_fear_trail_end)
+        validate_fear_side(self.sardine_fear_side)
+        validate_fear_ahead(self.sardine_fear_ahead)
         for name in ENERGY_RANGES:
             validate_energy_setting(name, getattr(self, name))
         validate_energy_marks(self.sailfish_energy_hungry_below,

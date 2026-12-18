@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from sim.boid import Boid
-from sim.threat import notice_r2, side_hold, turn_escape
+from sim.threat import in_trail, notice_r2, side_hold, turn_escape
 from config.config import SimConfig
 from utils.vec2 import Vec2, wrap_delta
 
@@ -180,7 +180,37 @@ class Sardine(Boid):
                            math.cos(_angle), math.sin(_angle),
                            side_hold(cfg.sardine_escape_side_hold))
 
-            if _sf_nc > 2 * _sf_span and _sf_nr > 2 * _sf_span:
+            if cfg.sardine_fear_shape == "egg" and not _by_motion:
+                # Egg-shaped fear zone (sim/threat.py): with a trail it can reach beyond
+                # the cells near this sardine, so every sailfish is looked at.  They are
+                # few.
+                for _cell in _sf_cells.values():
+                    for sf in _cell:
+                        dx = px - sf._gx
+                        dy = py - sf._gy
+                        if dx > hw:    dx -= W
+                        elif dx < -hw: dx += W
+                        if dy > hh:    dy -= H
+                        elif dy < -hh: dy += H
+                        d2 = dx * dx + dy * dy
+                        if d2 <= _EPS2:
+                            continue
+                        if sf._fear_nodes is None:            # no zone yet
+                            if d2 > _flee_r2:
+                                continue
+                        elif (d2 > sf._fear_reach2
+                              or not in_trail(dx, dy, sf._fear_nodes)):
+                            continue
+                        inv_d = 1.0 / math.sqrt(d2)
+                        if _turned:
+                            ex, ey = turn_escape(dx * inv_d, dy * inv_d,
+                                                 sf._gvx, sf._gvy, *_turn)
+                            fvx += ex
+                            fvy += ey
+                        else:
+                            fvx += dx * inv_d
+                            fvy += dy * inv_d
+            elif _sf_nc > 2 * _sf_span and _sf_nr > 2 * _sf_span:
                 # Fast path — no visited-set needed (same guarantee as query()).
                 for _dc in range(-_sf_span, _sf_span + 1):
                     _col = (_sf_col_c + _dc) % _sf_nc

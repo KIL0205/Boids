@@ -11,6 +11,7 @@ Run with:
 No external test dependencies — uses the standard-library ``unittest`` module.
 """
 
+import dataclasses
 import unittest
 import math
 
@@ -9455,6 +9456,341 @@ class TestSardineEscapeSideHold(_FleeingSardines):
 # Capture only in front of the sailfish (sim/capture.py)
 # =============================================================================
 
+class TestSardineFearTrail(_FleeingSardines):
+    """``sardine_fear_shape`` "egg": sardines notice a sailfish farther ahead of it than
+    beside it; ``sardine_fear_trail`` adds a tail along its recent path, narrowing with age
+    (sim/threat.py)."""
+
+    R = 140.0
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def _swim(self, sim, path, seconds, dt=1 / 60):
+        """Move the first sailfish along *path* for *seconds*, recording its trail.
+
+        Args:
+            path: Function of time returning (x, y, vx, vy).
+        """
+        fish = sim.sailfish[0]
+        steps = int(round(seconds / dt))
+        for k in range(steps + 1):
+            t = k * dt
+            x, y, vx, vy = path(t)
+            sim.sim_time = t
+            fish.position[:] = x % sim.config.window_width, y % sim.config.window_height
+            fish.velocity[:] = vx, vy
+            self._fill(sim)
+            sim._update_fear_trails()
+
+    @staticmethod
+    def _brute(dx, dy, nodes, scale=1.0, samples=2000):
+        """Inside test by sampling each segment densely; radii multiplied by *scale*."""
+        nd = np.asarray(nodes, float).reshape(-1, 3)
+        for (ax, ay, ar), (bx, by, br) in zip(nd[:-1], nd[1:]):
+            t = np.linspace(0.0, 1.0, samples)
+            qx, qy = ax + (bx - ax) * t, ay + (by - ay) * t
+            r = (ar + (br - ar) * t) * scale
+            if np.any((dx - qx) ** 2 + (dy - qy) ** 2 <= r * r):
+                return True
+        return False
+
+    @staticmethod
+    def _arc(t):
+        """A sailfish turning left on a circle of 300 px at 200 px/s."""
+        w = 200.0 / 300.0
+        return (700.0 + 300.0 * math.cos(w * t), 350.0 + 300.0 * math.sin(w * t),
+                -200.0 * math.sin(w * t), 200.0 * math.cos(w * t))
+
+    # ── Settings ──────────────────────────────────────────────────────
+
+    def test_default_and_bounds(self):
+        """Circle by default; trail settings in range accepted, anything else refused."""
+        cfg = SimConfig()
+        self.assertEqual((cfg.sardine_fear_shape, cfg.sardine_fear_trail_seconds,
+                          cfg.sardine_fear_trail_end, cfg.sardine_fear_side,
+                          cfg.sardine_fear_ahead), ("circle", 1.5, 0.2, 0.5, 0.8))
+        self.assertIs(cfg.sardine_fear_trail, False)
+        SimConfig(sardine_fear_shape="egg", sardine_fear_trail=True, sardine_fear_trail_seconds=0.1,
+                  sardine_fear_trail_end=0.0, sardine_fear_side=0.3, sardine_fear_ahead=0.3)
+        SimConfig(sardine_fear_trail_seconds=5, sardine_fear_trail_end=1, sardine_fear_side=1,
+                  sardine_fear_ahead=1)
+        for field, bad, error in (
+                ("sardine_fear_shape", "blob", ValueError),
+                ("sardine_fear_shape", 1, TypeError),
+                ("sardine_fear_trail_seconds", 0.05, ValueError),
+                ("sardine_fear_trail_seconds", 5.1, ValueError),
+                ("sardine_fear_trail_seconds", float("nan"), ValueError),
+                ("sardine_fear_trail_seconds", True, TypeError),
+                ("sardine_fear_trail_end", -0.01, ValueError),
+                ("sardine_fear_trail_end", 1.01, ValueError),
+                ("sardine_fear_trail_end", "0.2", TypeError),
+                ("sardine_fear_side", 0.29, ValueError),
+                ("sardine_fear_side", 1.01, ValueError),
+                ("sardine_fear_side", False, TypeError),
+                ("sardine_fear_ahead", 0.29, ValueError),
+                ("sardine_fear_ahead", 1.01, ValueError),
+                ("sardine_fear_ahead", "0.8", TypeError)):
+            with self.subTest(field=field, bad=bad), self.assertRaises(error):
+                SimConfig(**{field: bad})
+
+    def test_saved_settings(self):
+        """Valid saved values load; invalid ones fall back to the default.  Uses a
+        temporary file, never the real boids_overrides.json."""
+        import json
+        import pathlib
+        import tempfile
+        import config.config_io as config_io
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "overrides.json"
+            with unittest.mock.patch.object(config_io, "OVERRIDE_FILE", path):
+                for saved, expect in (
+                        ({}, ("circle", 1.5, 0.2, 0.5, 0.8)),
+                        ({"sardine_fear_shape": "egg", "sardine_fear_trail_seconds": 2,
+                          "sardine_fear_trail_end": 0.5, "sardine_fear_side": 0.6,
+                          "sardine_fear_ahead": 0.9}, ("egg", 2.0, 0.5, 0.6, 0.9)),
+                        ({"sardine_fear_shape": "blob", "sardine_fear_trail_seconds": 9,
+                          "sardine_fear_trail_end": -1, "sardine_fear_side": 2,
+                          "sardine_fear_ahead": 0.1}, ("circle", 1.5, 0.2, 0.5, 0.8))):
+                    with self.subTest(saved=saved):
+                        path.write_text(json.dumps(saved))
+                        cfg = SimConfig(**config_io.load_overrides())
+                        self.assertEqual((cfg.sardine_fear_shape,
+                                          cfg.sardine_fear_trail_seconds,
+                                          cfg.sardine_fear_trail_end,
+                                          cfg.sardine_fear_side,
+                                          cfg.sardine_fear_ahead), expect)
+
+    def test_menu_rows(self):
+        """Six explained rows whose ranges are the allowed ones; the trail is a switch."""
+        import config.config_menu as menu
+        rows = {getattr(r, "field", None): r for r in menu._ROWS}
+        self.assertEqual(rows["sardine_fear_shape"].options, ("circle", "egg"))
+        self.assertIsInstance(rows["sardine_fear_trail"], menu._ToggleItem)
+        self.assertEqual((rows["sardine_fear_trail_seconds"].min_val,
+                          rows["sardine_fear_trail_seconds"].max_val), (0.1, 5.0))
+        self.assertEqual((rows["sardine_fear_trail_end"].min_val,
+                          rows["sardine_fear_trail_end"].max_val), (0.0, 1.0))
+        for f in ("sardine_fear_side", "sardine_fear_ahead"):
+            self.assertEqual((rows[f].min_val, rows[f].max_val), (0.3, 1.0))
+        for f in ("sardine_fear_shape", "sardine_fear_trail_seconds", "sardine_fear_trail_end",
+                  "sardine_fear_side", "sardine_fear_ahead", "sardine_fear_trail"):
+            self.assertLessEqual(len(rows[f].label), 16)
+            self.assertTrue(rows[f].help_text)
+
+    # ── Geometry ──────────────────────────────────────────────────────
+
+    def test_nodes_of_a_straight_path(self):
+        """The nose reaches the front radius ahead; path nodes lie evenly back along the
+        path, their radii narrowing evenly from the side radius to the end value."""
+        from sim.threat import FEAR_TRAIL_NODES, trail_nodes
+        hist = [(k / 60, 100.0 * k / 60, 5.0) for k in range(121)]      # 2 s at 100 px/s
+        nodes, reach2 = trail_nodes(hist, 2.0, 1.5, self.R, 0.2, 0.7, 100.0, 0.0, 0.9)
+        nd = np.array(nodes).reshape(FEAR_TRAIL_NODES, 3)
+        side = 0.7 * self.R
+        np.testing.assert_allclose(nd[0], (0.9 * self.R - side / 2, 0.0, side / 2))
+        path = nd[1:]
+        j = np.arange(len(path))
+        np.testing.assert_allclose(path[:, 0], -150.0 * j / 8, atol=1e-9)
+        np.testing.assert_allclose(path[:, 1], 0.0, atol=1e-12)
+        np.testing.assert_allclose(path[:, 2], side * (1 - 0.8 * j / 8))
+        self.assertAlmostEqual(math.sqrt(reach2),
+                               max(0.9 * self.R, (150.0 * j / 8 + path[:, 2]).max()))
+        # A front reach below the side radius leaves the nose on the fish.
+        low = np.array(trail_nodes(hist, 2.0, 1.5, self.R, 0.2, 0.8, 100.0, 0.0, 0.3)[0])
+        np.testing.assert_allclose(low[:2], 0.0)
+
+    def test_short_record_stays_at_oldest_place(self):
+        """With a record shorter than the trail, older nodes stay at its oldest place."""
+        from sim.threat import trail_nodes
+        hist = [(0.0, 0.0, 0.0), (0.5, 50.0, 0.0)]
+        nd = np.array(trail_nodes(hist, 0.5, 1.5, self.R, 0.2)[0]).reshape(-1, 3)
+        np.testing.assert_allclose(nd[1:, 0], [0.0, -18.75, -37.5, -50, -50, -50, -50, -50, -50])
+        just_one = trail_nodes([(3.0, 10.0, 20.0)], 3.0, 1.5, self.R, 0.2)
+        self.assertEqual(just_one[1], self.R ** 2)
+        np.testing.assert_allclose(np.array(just_one[0]).reshape(-1, 3)[:, :2], 0.0)
+        # A fish without speed has no course: its nose stays on it.
+        still = np.array(trail_nodes(hist, 0.5, 1.5, self.R, 0.2, 0.7, 0.5, 0.0)[0])
+        np.testing.assert_allclose(still[:2], 0.0)
+
+    def test_inside_test_against_dense_sampling(self):
+        """in_trail() and in_trail_pairs() agree with each other and with dense sampling
+        at every point that is not within 1% of the edge."""
+        from sim.threat import in_trail, in_trail_pairs, trail_nodes
+        hist = [(t, *self._arc(t)[:2]) for t in np.arange(0, 2.0001, 1 / 60)]
+        nodes, _ = trail_nodes(hist, hist[-1][0], 1.5, self.R, 0.2, 0.7,
+                               *self._arc(hist[-1][0])[2:])
+        rng = np.random.default_rng(5)
+        pts = rng.uniform(-450, 450, size=(3000, 2))
+        clear = [(dx, dy) for dx, dy in pts
+                 if self._brute(dx, dy, nodes, 0.99) == self._brute(dx, dy, nodes, 1.01)]
+        self.assertGreater(len(clear), 2500)
+        dx, dy = np.array(clear).T
+        single = np.array([in_trail(x, y, nodes) for x, y in clear])
+        pairs = in_trail_pairs(dx, dy, np.tile(nodes, (len(clear), 1)))
+        brute = np.array([self._brute(x, y, nodes) for x, y in clear])
+        np.testing.assert_array_equal(single, brute)
+        np.testing.assert_array_equal(pairs, brute)
+        self.assertGreater(brute.sum(), 200)      # the test sees both answers
+        self.assertGreater((~brute).sum(), 200)
+
+    def test_trail_follows_across_the_world_edge(self):
+        """A fish crossing the edge keeps an unbroken trail behind it."""
+        sim = self._world(self._cfg(sardine_fear_shape="egg", sardine_fear_trail=True), [],
+                          [(1300, 350, 200, 0)])
+        self._swim(sim, lambda t: (1300.0 + 200.0 * t, 350.0, 200.0, 0.0), 1.5)
+        self.assertLess(sim.sailfish[0].position[0], 300)               # it wrapped
+        nd = np.array(sim.sailfish[0]._fear_nodes).reshape(-1, 3)
+        np.testing.assert_allclose(nd[1:, 0], -300.0 * np.arange(9) / 8, atol=1e-6)
+        self.assertAlmostEqual(nd[0, 0] + nd[0, 2], 0.8 * self.R, places=6)   # nose ahead
+
+    def test_record_is_kept_short_and_forgotten(self):
+        """The record covers little more than the trail; it is dropped when the shape is
+        switched off, the window resized, or the fish replaced by another object."""
+        sim = self._world(self._cfg(sardine_fear_shape="egg", sardine_fear_trail=True), [],
+                          [(700, 350, 200, 0)])
+        self._swim(sim, self._arc, 3.0)
+        hist = sim._fear_history[id(sim.sailfish[0])][1]
+        self.assertLessEqual(sim.sim_time - hist[0][0], 1.5 + 1 / 60 + 1e-9)
+        self.assertLessEqual(len(hist), 92)
+        sim.resize(1400, 700)
+        self.assertEqual(sim._fear_history, {})
+        self._swim(sim, self._arc, 0.5)
+        sim._fear_history[id(sim.sailfish[0])] = (object(), hist)        # stale owner
+        sim._update_fear_trails()
+        self.assertEqual(len(sim._fear_history[id(sim.sailfish[0])][1]), 1)
+        self._shape(sim, "circle")
+        sim._update_fear_trails()
+        self.assertEqual(sim._fear_history, {})
+
+    # ── Forces ────────────────────────────────────────────────────────
+
+    def _scene(self, rule="distance", shape="egg", trail=True):
+        """600 resting sardines around a fish that has swum an arc for 2 s.
+
+        Returns:
+            (sim, expected): *expected* marks the sardines in the egg (and trail),
+            from dense sampling; sardines within 1% of the edge are left out.
+        """
+        sim = self._world(self._cfg(rule, sardine_fear_shape="egg", sardine_fear_trail=trail),
+                          [], [self._arc(0.0)])
+        self._swim(sim, self._arc, 2.0)
+        fish = sim.sailfish[0]
+        nodes = fish._fear_nodes          # kept on the fish whatever the shape below
+        self._shape(sim, shape)
+        cfg = sim.config
+        rng = np.random.default_rng(11)
+        prey = []
+        while len(prey) < 600:
+            dx, dy = rng.uniform(-320, 320, 2)
+            if dx * dx + dy * dy < 4.0:
+                continue
+            if self._brute(dx, dy, nodes, 0.99) != self._brute(dx, dy, nodes, 1.01):
+                continue
+            prey.append((fish._gx + dx, fish._gy + dy))
+        from sim.sardine import Sardine
+        for x, y in prey:
+            s = Sardine(x % 1400, y % 700, 0.0, 0.0, cfg, sim._grid,
+                        sim._sailfish_grid, sim._mouse_stimulus)
+            s.velocity[:] = 0.0
+            sim.sardines.append(s)
+        self._fill(sim)
+        expected = np.array([self._brute(x - fish._gx, y - fish._gy, nodes) for x, y in prey])
+        return sim, expected, np.array(prey)
+
+    @staticmethod
+    def _shape(sim, shape):
+        """Switch the fear shape as the menu does; the recorded trails stay."""
+        sim.apply_config(dataclasses.replace(sim.config, sardine_fear_shape=shape))
+
+    def test_three_versions_flee_inside_the_trail(self):
+        """Sardine by sardine, batch and graphics card flee exactly inside the zone, straight
+        away from the fish, and agree on the force."""
+        sim, expected, prey = self._scene()
+        fish = sim.sailfish[0]
+        dist = np.hypot(*(prey - (fish._gx, fish._gy)).T)
+        self.assertTrue(np.all(expected[dist <= 0.5 * self.R]))           # the side circle
+        self.assertGreater((expected & (dist > 0.8 * self.R)).sum(), 8)    # the tail
+        self.assertGreater((~expected & (dist < 0.8 * self.R)).sum(), 20)  # tighter sides
+        self._check_versions(sim, expected, prey)
+
+    def test_three_versions_flee_inside_the_egg(self):
+        """Without the trail: no record is kept, nothing beyond the front reach is fled,
+        and the three versions agree."""
+        sim, expected, prey = self._scene(trail=False)
+        self.assertEqual(sim._fear_history, {})
+        fish = sim.sailfish[0]
+        dist = np.hypot(*(prey - (fish._gx, fish._gy)).T)
+        self.assertTrue(np.all(expected[dist <= 0.5 * self.R]))
+        self.assertFalse(np.any(expected[dist > 0.8 * self.R + 1e-6]))
+        self.assertGreater((expected & (dist > 0.5 * self.R)).sum(), 2)    # the front lobe
+        self._check_versions(sim, expected, prey)
+
+    def _check_versions(self, sim, expected, prey):
+        """Each available version flees exactly the *expected* sardines, straight away from
+        the fish, with the same force as the sardine-by-sardine version."""
+        fish = sim.sailfish[0]
+        results = {}
+        for backend in self._backends():
+            with self.subTest(backend=backend):
+                acc = self._forces(sim, backend)
+                fled = np.hypot(acc[:, 0], acc[:, 1]) > 1e-6
+                np.testing.assert_array_equal(fled, expected)
+                away = prey[fled] - (fish._gx, fish._gy)
+                away /= np.hypot(away[:, 0], away[:, 1])[:, None]
+                got = acc[fled] / np.hypot(acc[fled, 0], acc[fled, 1])[:, None]
+                np.testing.assert_allclose(got, away, atol=1e-4)
+                results[backend] = acc
+        for backend, acc in results.items():
+            np.testing.assert_allclose(acc, results["single"], rtol=1e-4, atol=1e-3)
+
+    def test_circle_and_other_rules_ignore_the_trail(self):
+        """With the circle, or with a rule other than "distance", nothing beyond the
+        circle's own zone is fled, and the forces equal those without a trail."""
+        for rule in ("distance", "speed", "approach"):
+            for shape in (("circle", "egg") if rule != "distance" else ("circle",)):
+                with self.subTest(rule=rule, shape=shape):
+                    sim, _, prey = self._scene(rule, shape)
+                    fish = sim.sailfish[0]
+                    outside = np.hypot(*(prey - (fish._gx, fish._gy)).T) > self.R
+                    ref = None
+                    for backend in self._backends():
+                        acc = self._forces(sim, backend)
+                        self.assertFalse(np.any(np.hypot(*acc[outside].T) > 1e-6))
+                        if shape == "egg":
+                            self._shape(sim, "circle")
+                            ref = self._forces(sim, backend)
+                            self._shape(sim, "egg")
+                            np.testing.assert_array_equal(acc, ref)
+
+    def test_ahead_noticed_from_farther_than_beside(self):
+        """At the same distance, a sardine ahead of the fish flees and one beside it does
+        not; within the side radius both flee.  Front 112 px, sides 70 px."""
+        cfg = self._cfg(sardine_fear_shape="egg")
+        prey = [(805, 350, 0, 0), (700, 455, 0, 0), (700, 245, 0, 0),     # 105 px
+                (765, 350, 0, 0), (700, 415, 0, 0), (700, 285, 0, 0)]     # 65 px
+        sim = self._world(cfg, prey, [(700, 350, 200, 0)])
+        self._swim(sim, lambda t: (700.0 - 200.0 * (1.5 - t), 350.0, 200.0, 0.0), 1.5)
+        acc = np.hypot(*self._forces(sim, "single").T)
+        np.testing.assert_array_equal(acc > 0.0, [True, False, False, True, True, True])
+
+    def test_trail_reaches_behind_only_when_on(self):
+        """A sardine 100 px behind a fish on its straight path flees only with the trail."""
+        for trail, flees in ((False, False), (True, True)):
+            with self.subTest(trail=trail):
+                cfg = self._cfg(sardine_fear_shape="egg", sardine_fear_trail=trail)
+                sim = self._world(cfg, [(600, 350, 0, 0)], [(700, 350, 200, 0)])
+                self._swim(sim, lambda t: (700.0 - 200.0 * (1.5 - t), 350.0, 200.0, 0.0), 1.5)
+                self.assertEqual(np.hypot(*self._forces(sim, "single")[0]) > 0.0, flees)
+
+    def test_a_new_fish_has_only_its_circle(self):
+        """Before its first step a fish's zone is the circle alone."""
+        cfg = self._cfg(sardine_fear_shape="egg")
+        sim = self._world(cfg, [(500, 350, 0, 0), (650, 350, 0, 0)], [(700, 350, 200, 0)])
+        acc = self._forces(sim, "single")
+        self.assertEqual(np.hypot(*acc[0]), 0.0)
+        self.assertGreater(np.hypot(*acc[1]), 0.0)
+
+
 class TestCaptureInFront(_FleeingSardines):
     """Check which sardine is eaten when ``sailfish_capture_side_reach`` is above 0.
 
@@ -10160,6 +10496,72 @@ class TestPursuitTurnGain(_FleeingSardines):
 # =============================================================================
 # Sleep prevention (utils/sleep_prevention.py)
 # =============================================================================
+
+class TestMainConfigSwitch(unittest.TestCase):
+    """``python main.py --config exp|sim`` picks the settings file used for loading and
+    saving.  Uses temporary files, never the real settings files."""
+
+    def setUp(self):
+        import config.config_io as config_io
+        self.io = config_io
+        self.saved_path = config_io.OVERRIDE_FILE
+        self.addCleanup(setattr, config_io, "OVERRIDE_FILE", self.saved_path)
+
+    def test_arguments(self):
+        """exp by default; exp and sim accepted; anything else refused."""
+        import contextlib
+        import io
+        import main
+        self.assertEqual(main.parse_args([]).config, "exp")
+        self.assertEqual(main.parse_args(["--config", "sim"]).config, "sim")
+        self.assertEqual(main.parse_args(["--config", "exp"]).config, "exp")
+        for bad in (["--config", "lab"], ["--config"], ["--confg", "sim"]):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                main.parse_args(bad)
+
+    def test_profiles_point_at_their_files(self):
+        """The two profiles name the research-aligned file and the backup."""
+        import main
+        self.assertEqual(main.CONFIG_FILES["exp"].name, "boids_overrides.json")
+        self.assertEqual(main.CONFIG_FILES["sim"].name, "boids_overrides_backup_2026-12-17.json")
+        self.assertEqual(main.CONFIG_FILES["exp"], self.saved_path)
+
+    def test_loading_and_saving_follow_the_profile(self):
+        """Each profile loads its own file, and saving writes only that file."""
+        import json
+        import pathlib
+        import tempfile
+        import main
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"exp": pathlib.Path(tmp) / "exp.json", "sim": pathlib.Path(tmp) / "sim.json"}
+            files["exp"].write_text(json.dumps({"sardine_threat_rule": "speed"}))
+            files["sim"].write_text(json.dumps({"sardine_threat_rule": "distance",
+                                                "num_sardines": 1234}))
+            with unittest.mock.patch.dict(main.CONFIG_FILES, files):
+                for profile, rule in (("exp", "speed"), ("sim", "distance")):
+                    with self.subTest(profile=profile):
+                        self.assertEqual(main.select_config(profile), files[profile])
+                        self.assertEqual(self.io.load_overrides()["sardine_threat_rule"], rule)
+                main.select_config("sim")
+                self.io.save_config(SimConfig(num_sardines=999))
+                self.assertEqual(json.loads(files["sim"].read_text())["num_sardines"], 999)
+                self.assertEqual(json.loads(files["exp"].read_text()),
+                                 {"sardine_threat_rule": "speed"})
+
+    def test_missing_files(self):
+        """A missing sim file stops the start; a missing exp file means the defaults."""
+        import pathlib
+        import tempfile
+        import main
+        with tempfile.TemporaryDirectory() as tmp:
+            gone = {"exp": pathlib.Path(tmp) / "a.json", "sim": pathlib.Path(tmp) / "b.json"}
+            with unittest.mock.patch.dict(main.CONFIG_FILES, gone):
+                with self.assertRaises(SystemExit):
+                    main.select_config("sim")
+                main.select_config("exp")
+                self.assertEqual(self.io.load_overrides(), {})
+
 
 class TestSleepPrevention(unittest.TestCase):
     """Tests for the platform sleep-prevention utility.

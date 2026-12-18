@@ -29,7 +29,7 @@ import pyglet.shapes
 import pyglet.text
 import pyglet.window.key as Key
 
-from config.config import SARDINE_THREAT_RULES
+from config.config import SARDINE_FEAR_SHAPES, SARDINE_THREAT_RULES
 from config.config_io import save_config
 
 if TYPE_CHECKING:
@@ -173,6 +173,26 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
               help_text="Within this many degrees of the sailfish's course, a "
                         "fleeing sardine keeps turning the way it already swims. "
                         "Experimental; 12 is under test. 0 = off."),
+    _CycleItem("Fear shape",     "sardine_fear_shape", SARDINE_FEAR_SHAPES,
+               help_text="Where sardines notice a sailfish. circle: Flee radius "
+                         "around it. egg: farther ahead than beside it (Fear ahead, "
+                         "Fear side). Experimental."),
+    _MenuItem("Fear ahead",      "sardine_fear_ahead",       0.05,  0.2,   0.3,    1.0,
+              help_text="How far straight ahead of a sailfish sardines notice it, as "
+                        "a fraction of Flee radius. Only with Fear shape: egg."),
+    _MenuItem("Fear side",       "sardine_fear_side",        0.05,  0.2,   0.3,    1.0,
+              help_text="How far beside a sailfish sardines notice it, as a fraction "
+                        "of Flee radius; the trail starts this wide. Only with Fear "
+                        "shape: egg."),
+    _ToggleItem("Fear trail",    "sardine_fear_trail",
+                help_text="Adds a tail along the sailfish's recent path to the egg, "
+                          "narrowing with age. Off by default. Only with Fear shape: egg."),
+    _MenuItem("Trail time",      "sardine_fear_trail_seconds", 0.1,  0.5,   0.1,    5.0,
+              help_text="How many seconds of the sailfish's path the fear trail "
+                        "covers. Only with Fear trail on."),
+    _MenuItem("Trail end",       "sardine_fear_trail_end",   0.05,  0.2,   0.0,    1.0,
+              help_text="Radius at the end of the fear trail, as a fraction of "
+                        "its side radius. 0 = a point. Only with Fear trail on."),
     # Color
     _CycleItem("Color driver",   "sardine_color_driver", ("velocity", "age")),
     _CycleItem("Color palette",  "sardine_color_palette",

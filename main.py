@@ -4,7 +4,12 @@ main.py
 Entry point for the sardine/sailfish boid simulation.
 
 Run with:
-    python main.py
+    python main.py                 # same as --config exp
+    python main.py --config exp    # saved settings aligned with the research reference
+    python main.py --config sim    # the earlier everyday settings (backup of 2026-12-17)
+
+``--config`` picks the settings file that is loaded at start and written by the
+menu's "Save to file", so saving under one profile never changes the other.
 
 Wires together Config → Simulation → Renderer and hands control to
 the pyglet event loop.  All simulation logic lives in simulation.py;
@@ -16,10 +21,14 @@ Dependencies:
 
 from __future__ import annotations
 
+import argparse
+import pathlib
+import sys
 import time
 
 import pyglet
 
+import config.config_io as config_io
 from config.config import SimConfig
 from config.config_io import load_overrides
 from config.config_menu import ConfigMenu
@@ -28,8 +37,69 @@ from rendering.renderer import Renderer
 from utils import sleep_prevention
 
 
-def main() -> None:
-    """Bootstrap the simulation and start the pyglet event loop."""
+_REPO = pathlib.Path(__file__).resolve().parent
+
+# Settings file of each --config profile.
+#   exp — boids_overrides.json: the research reference (A8K1F at fcffb8e) for every
+#         experimentally derived value, with the everyday world kept.
+#   sim — the earlier everyday settings, saved before that alignment on 2026-12-17.
+CONFIG_FILES: dict[str, pathlib.Path] = {
+    "exp": _REPO / "boids_overrides.json",
+    "sim": _REPO / "boids_overrides_backup_2026-12-17.json",
+}
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Read the command line.
+
+    Args:
+        argv: Arguments without the program name; ``None`` reads ``sys.argv``.
+
+    Returns:
+        The parsed arguments, with ``config`` one of ``CONFIG_FILES``.  Exits with
+        a usage message on an unknown option or profile.
+    """
+    parser = argparse.ArgumentParser(
+        description="Sardine schooling and sailfish hunt simulation.")
+    parser.add_argument(
+        "--config", choices=tuple(CONFIG_FILES), default="exp",
+        help="settings profile: exp = research-aligned values (default), "
+             "sim = the earlier everyday settings")
+    return parser.parse_args(argv)
+
+
+def select_config(profile: str) -> pathlib.Path:
+    """Point loading and saving of settings at the file of *profile*.
+
+    Args:
+        profile: A key of ``CONFIG_FILES``.
+
+    Returns:
+        The file now used by ``load_overrides()`` and ``save_config()``.
+
+    Raises:
+        SystemExit: If the "sim" file does not exist (without it the profile would
+            silently run the code defaults).  A missing "exp" file means the code
+            defaults, as before.
+    """
+    path = CONFIG_FILES[profile]
+    if profile != "exp" and not path.exists():
+        raise SystemExit(f"--config {profile}: settings file not found: {path}")
+    config_io.OVERRIDE_FILE = path
+    return path
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Bootstrap the simulation and start the pyglet event loop.
+
+    Args:
+        argv: Command-line arguments without the program name; ``None`` reads
+            ``sys.argv``.
+    """
+    args = parse_args(argv)
+    settings_file = select_config(args.config)
+    print(f"Settings: --config {args.config} ({settings_file.name})", file=sys.stderr)
+
     # Detect screen dimensions; fall back to safe defaults if unavailable.
     try:
         screen = pyglet.canvas.get_display().get_default_screen()
@@ -43,7 +113,7 @@ def main() -> None:
     window = pyglet.window.Window(
         width=W,
         height=H,
-        caption="Sardine Schooling & Sailfish Hunt",
+        caption=f"Sardine Schooling & Sailfish Hunt [{args.config}]",
         resizable=True,
     )
 
