@@ -17,6 +17,11 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-19: Phase 13 closed, final research record. The rules-based research is concluded (coordination D0056; task T0019; exp104).
+  Outcome B, "response to chances made by partners", and Level 2, help through the prey. Eight fish get more sardines per fish than one if sardines notice a fast fish from 140 px, fear near and far fish alike, and a stomach holds 41 sardines. The lead is not shown if sardines fear the nearer fish more, if they notice fish only from 100 px, or, per minute of visit, if a stomach holds 23 sardines; part of it may rest on overlapping sardines. Fish also gain by using wounds that partners made, if a wound costs a sardine 20% of its top speed for the rest of the visit and can be seen. No fish responds to a partner itself.
+  No code change: section 3 now says that the program defaults plus the 29 research settings do not give K, and where the final report is. Defaults and saved settings are unchanged.
+  Report: `2026-12-19-rules-sailfish-final-report.md` in the project memory (all conditions and limits in its sections 12 and 14). Evidence: `experiments/exp104_final_report/` for the report, exp99 to exp102 for the validation; these folders are ignored by Git.
+
 - 2026-12-19: Phase 12 closed, software consolidation (coordination D0055; task T0018; exp103).
   Why: the research had left settings that the program still called "under test", and its final reference could not be started in the app.
   What changed:
@@ -883,6 +888,8 @@ State of every setting that the research added or changed ("reference": the valu
 | `sardine_fear_trail` | Tail of the egg along the fish's path | off | off | belongs to the egg |
 | `sardine_fear_trail_seconds` | Length of the tail (s) | 1.5 | 1.5 | belongs to the egg |
 | `sardine_fear_trail_end` | Width at the end of the tail | 0.2 | 0.2 | belongs to the egg |
+
+The program defaults plus the 29 values of this table do not give K. K differs from the defaults in 34 more settings; in 25 of them the original hunters already had K's value (for example sprints of 1.4 s instead of 0.6 s), and the other nine set numbers, algae, starvation, births and one radius without effect. Use the complete file `config/reference_visit.json`. The final report of the research, with a table of all settings, is `2026-12-19-rules-sailfish-final-report.md` in the project memory (Agent_Workspace, `vault/private/projects/boids/`).
 
 ---
 
