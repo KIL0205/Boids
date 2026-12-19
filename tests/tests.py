@@ -10765,12 +10765,37 @@ class TestPursuitTurnGain(_FleeingSardines):
 
 
 # =============================================================================
-# Sleep prevention (utils/sleep_prevention.py)
+# Settings files and profiles (main.py, config/config_io.py)
 # =============================================================================
 
 class TestMainConfigSwitch(unittest.TestCase):
-    """``python main.py --config exp|sim`` picks the settings file used for loading and
-    saving.  Uses temporary files, never the real settings files."""
+    """``python main.py --config exp|sim|ref`` picks the settings file used for loading
+    and saving, and every setting is checked the same way wherever it comes from.  The
+    real settings files are only read; everything is written to temporary files."""
+
+    # SHA-256 of config/reference_visit.json: the final research reference does not change.
+    REFERENCE_SHA = "e3f3c1bfe3ab9d3873fb17ede940a5b91c8f21603f99004842e13e521d49f3e6"
+
+    # The settings added or changed by the research (table in PROJECT_LOG.md, section 3).
+    RESEARCH = frozenset("""
+        sailfish_glide_length sailfish_pursuit_turn_gain sailfish_target_switch_gain
+        sailfish_target_check_interval sailfish_target_reach_weight
+        sailfish_target_shared_penalty_weight sailfish_capture_handling_time
+        sailfish_unique_capture_ownership sailfish_handling_speed_mult
+        sailfish_capture_side_reach sailfish_mouth_front_reach sailfish_mouth_side_reach
+        sailfish_effort_cost_enabled sailfish_sated_speed_mult sailfish_energy_per_capture
+        sailfish_energy_speed_cost sailfish_energy_hungry_below sailfish_energy_sated_above
+        sailfish_energy_capacity sardine_threat_rule radius_flee_near sardine_escape_angle
+        sardine_escape_side_hold sardine_fear_shape sardine_fear_ahead sardine_fear_side
+        sardine_fear_trail sardine_fear_trail_seconds sardine_fear_trail_end""".split())
+
+    # Research settings that SimConfig takes as they are.  The loader checks their type.
+    WITHOUT_CHECK = frozenset({"sailfish_target_shared_penalty_weight",
+                               "sailfish_unique_capture_ownership", "sardine_fear_trail"})
+
+    # SimConfig takes True and False for these numbers, the loader does not.
+    TAKES_BOOL = frozenset({"sailfish_capture_handling_time", "sailfish_handling_speed_mult",
+                            "sailfish_glide_length"})
 
     def setUp(self):
         import config.config_io as config_io
@@ -10779,24 +10804,27 @@ class TestMainConfigSwitch(unittest.TestCase):
         self.addCleanup(setattr, config_io, "OVERRIDE_FILE", self.saved_path)
 
     def test_arguments(self):
-        """exp by default; exp and sim accepted; anything else refused."""
+        """exp by default; exp, sim and ref accepted; anything else refused."""
         import contextlib
         import io
         import main
         self.assertEqual(main.parse_args([]).config, "exp")
         self.assertEqual(main.parse_args(["--config", "sim"]).config, "sim")
         self.assertEqual(main.parse_args(["--config", "exp"]).config, "exp")
+        self.assertEqual(main.parse_args(["--config", "ref"]).config, "ref")
         for bad in (["--config", "lab"], ["--config"], ["--confg", "sim"]):
             with self.subTest(bad=bad), self.assertRaises(SystemExit), \
                     contextlib.redirect_stderr(io.StringIO()):
                 main.parse_args(bad)
 
     def test_profiles_point_at_their_files(self):
-        """The two profiles name the research-aligned file and the backup."""
+        """The profiles name the owner's file, its backup and the research reference."""
         import main
         self.assertEqual(main.CONFIG_FILES["exp"].name, "boids_overrides.json")
         self.assertEqual(main.CONFIG_FILES["sim"].name, "boids_overrides_backup_2026-12-17.json")
         self.assertEqual(main.CONFIG_FILES["exp"], self.saved_path)
+        self.assertEqual(main.CONFIG_FILES["ref"], self.io.REFERENCE_FILE)
+        self.assertEqual(self.io.REFERENCE_FILE.name, "reference_visit.json")
 
     def test_loading_and_saving_follow_the_profile(self):
         """Each profile loads its own file, and saving writes only that file."""
@@ -10821,18 +10849,208 @@ class TestMainConfigSwitch(unittest.TestCase):
                                  {"sardine_threat_rule": "speed"})
 
     def test_missing_files(self):
-        """A missing sim file stops the start; a missing exp file means the defaults."""
+        """A missing sim or ref file stops the start; a missing exp file means the defaults."""
         import pathlib
         import tempfile
         import main
         with tempfile.TemporaryDirectory() as tmp:
-            gone = {"exp": pathlib.Path(tmp) / "a.json", "sim": pathlib.Path(tmp) / "b.json"}
+            gone = {name: pathlib.Path(tmp) / f"{name}.json" for name in ("exp", "sim", "ref")}
             with unittest.mock.patch.dict(main.CONFIG_FILES, gone):
-                with self.assertRaises(SystemExit):
-                    main.select_config("sim")
+                for profile in ("sim", "ref"):
+                    with self.subTest(profile=profile), self.assertRaises(SystemExit):
+                        main.select_config(profile)
                 main.select_config("exp")
                 self.assertEqual(self.io.load_overrides(), {})
 
+    # ── The research reference ────────────────────────────────────────
+
+    def _reference(self) -> dict:
+        """The settings in the reference file, with the types that SimConfig holds."""
+        import json
+        raw = json.loads(self.io.REFERENCE_FILE.read_text(encoding="utf-8"))
+        return {k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()}
+
+    def test_reference_is_complete_and_unchanged(self):
+        """The file names every setting, the loader drops none, and nobody edited it."""
+        import hashlib
+        import main
+        names = {f.name for f in dataclasses.fields(SimConfig)}
+        saved = self._reference()
+        self.assertEqual(hashlib.sha256(self.io.REFERENCE_FILE.read_bytes()).hexdigest(),
+                         self.REFERENCE_SHA)
+        self.assertEqual(set(saved), names, "a new setting belongs into the file, switched off")
+        main.select_config("ref")
+        loaded = self.io.load_overrides()
+        self.assertEqual(set(loaded), names - {"window_width", "window_height"})
+        for name, value in loaded.items():
+            with self.subTest(setting=name):
+                self.assertEqual((value, type(value)), (saved[name], type(saved[name])))
+        self.assertEqual(main.saved_window_size(self.io.REFERENCE_FILE), (1400, 700))
+
+    def test_reference_cannot_be_saved(self):
+        """Saving under ref writes nothing at all and shows the menu's error; exp still saves.
+
+        Works on a copy of the reference file, so that a broken lock harms nothing.
+        """
+        import json
+        import pathlib
+        import tempfile
+        import types
+        import config.config_menu as menu_module
+        import main
+        before = self.io.REFERENCE_FILE.read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = pathlib.Path(tmp) / "ref.json"
+            copy.write_bytes(before)
+            files = {"ref": copy, "exp": pathlib.Path(tmp) / "exp.json"}
+            with unittest.mock.patch.dict(main.CONFIG_FILES, files), \
+                    unittest.mock.patch.object(self.io, "REFERENCE_FILE", copy):
+                main.select_config("ref")
+                with self.assertRaises(OSError):
+                    self.io.save_config(SimConfig(num_sardines=999))
+                menu = menu_module.ConfigMenu.__new__(menu_module.ConfigMenu)
+                menu._simulation = types.SimpleNamespace(config=SimConfig(num_sardines=999))
+                menu._save()
+                self.assertGreater(menu._save_error_until, 0.0)
+                self.assertEqual(menu._save_until, 0.0)
+                self.assertEqual(copy.read_bytes(), before)
+                self.assertEqual([f.name for f in pathlib.Path(tmp).iterdir()], ["ref.json"])
+                main.select_config("exp")
+                self.io.save_config(SimConfig(num_sardines=999))
+            self.assertEqual(json.loads(files["exp"].read_text())["num_sardines"], 999)
+            self.assertEqual(copy.read_bytes(), before)
+        self.assertEqual(self.io.REFERENCE_FILE.read_bytes(), before)
+
+    def test_start_of_each_profile(self):
+        """main() gives the simulation all settings of ref in a world of 1400 x 700, also on
+        a screen with two physical pixels per point; exp keeps the size of the window.
+
+        No window opens: the window, the drawing and the event loop are replaced.
+        """
+        import contextlib
+        import io
+        import json
+        import pathlib
+        import tempfile
+        import pyglet
+        import main
+
+        class Window:
+            """Counts physical pixels like pyglet's, unless told to stretch the picture."""
+
+            def __init__(self, width, height, **_):
+                scale = 1 if pyglet.options.dpi_scaling == "stretch" else 2
+                self.width, self.height = width * scale, height * scale
+
+            def event(self, handler):
+                return handler
+
+        self.addCleanup(setattr, pyglet.options, "dpi_scaling", pyglet.options.dpi_scaling)
+
+        def started(profile):
+            """The settings with which main() builds the simulation."""
+            pyglet.options.dpi_scaling = "platform"
+            with unittest.mock.patch("pyglet.window.Window", Window), \
+                    unittest.mock.patch("pyglet.app.run"), \
+                    unittest.mock.patch("pyglet.clock.schedule_interval"), \
+                    unittest.mock.patch.multiple(
+                        main, Renderer=unittest.mock.DEFAULT, ConfigMenu=unittest.mock.DEFAULT,
+                        sleep_prevention=unittest.mock.DEFAULT,
+                        Simulation=unittest.mock.DEFAULT) as fakes, \
+                    contextlib.redirect_stderr(io.StringIO()) as said:
+                main.main(["--config", profile])
+            self.assertNotIn("Warning", said.getvalue())
+            (config,), _ = fakes["Simulation"].call_args
+            return config
+
+        self.assertEqual(dataclasses.asdict(started("ref")), self._reference())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "exp.json"
+            path.write_text(json.dumps({"num_sardines": 999, "window_width": 3024}))
+            with unittest.mock.patch.dict(main.CONFIG_FILES, {"exp": path}):
+                config = started("exp")
+        self.assertEqual(pyglet.options.dpi_scaling, "platform")
+        self.assertEqual(config, SimConfig(num_sardines=999, window_width=config.window_width,
+                                           window_height=config.window_height))
+        self.assertNotEqual(config.window_width, 3024)
+
+    # ── Every settings file ───────────────────────────────────────────
+
+    def test_round_trip_of_every_profile(self):
+        """Saving and loading the settings of exp, sim, ref and the defaults changes nothing.
+
+        The files are read where they lie and written to a temporary folder.  A profile
+        whose file is not on this computer (exp and sim are not in Git) is left out.
+        """
+        import pathlib
+        import tempfile
+        import main
+        size = {"window_width": 1234, "window_height": 567}
+        configs = {"defaults": SimConfig(**size)}
+        for profile, path in main.CONFIG_FILES.items():
+            if path.exists():
+                main.select_config(profile)
+                configs[profile] = SimConfig(**size, **self.io.load_overrides())
+        self.assertIn("ref", configs)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, config in configs.items():
+                with self.subTest(settings=name):
+                    self.io.OVERRIDE_FILE = pathlib.Path(tmp) / f"{name}.json"
+                    self.io.save_config(config)
+                    again = SimConfig(**size, **self.io.load_overrides())
+                    for field in dataclasses.fields(SimConfig):
+                        a, b = getattr(config, field.name), getattr(again, field.name)
+                        self.assertEqual((a, type(a)), (b, type(b)), field.name)
+
+    def test_files_and_code_check_settings_alike(self):
+        """What SimConfig refuses, the loader drops, for all settings; and for the settings
+        with limits the loader drops nothing else.
+
+        A value that only SimConfig refuses would stop the start.  Any new setting with
+        limits must get its check in both places.  The settings without one are named.
+        """
+        import json
+        import pathlib
+        import tempfile
+        numbers = [-math.inf, -1e9, -1, -1e-9, 0, 1e-9, 0.05, 0.1, 0.29, 0.3, 0.5, 1, 1.0001, 3,
+                   4, 4.001, 5, 5.001, 10, 10.001, 45, 45.001, 60, 60.001, 90, 90.001, 1e4,
+                   10_001, 1e6, 1_000_001, 1e12, math.inf, math.nan]
+        probes = numbers + [True, False, "distance", "approach", "circle", "egg", "x", None, [1]]
+        names = [f.name for f in dataclasses.fields(SimConfig)]
+        marks = set(self.io._ENERGY_MARKS)        # valid only as a set, so one at a time
+        limited = set()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.io.OVERRIDE_FILE = pathlib.Path(tmp) / "probe.json"
+
+            def loaded(settings):
+                """What the loader takes from a file with these settings."""
+                path.write_text(json.dumps(settings))
+                return self.io.load_overrides()
+
+            for probe in probes:
+                taken = loaded({n: probe for n in names if n not in marks})
+                for name in names:
+                    result = loaded({name: probe}) if name in marks else taken
+                    try:
+                        SimConfig(**{name: probe})
+                        refused = False
+                    except (ValueError, TypeError):
+                        refused = True
+                        limited.add(name)
+                    with self.subTest(setting=name, value=probe):
+                        if refused:
+                            self.assertNotIn(name, result)
+                        elif name in self.io._RANGE_CHECKS and not (
+                                isinstance(probe, bool) and name in self.TAKES_BOOL):
+                            self.assertEqual(result[name], probe)
+        self.assertEqual(limited, set(self.io._RANGE_CHECKS) | {"sailfish_effort_cost_enabled"})
+        self.assertEqual(self.RESEARCH - limited, self.WITHOUT_CHECK)
+        self.assertEqual(len(self.RESEARCH), 29)
+
+
+# =============================================================================
+# Sleep prevention (utils/sleep_prevention.py)
+# =============================================================================
 
 class TestSleepPrevention(unittest.TestCase):
     """Tests for the platform sleep-prevention utility.

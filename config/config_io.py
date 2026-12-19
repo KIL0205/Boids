@@ -4,9 +4,12 @@ config/config_io.py
 Config persistence for the sardine/sailfish boid simulation.
 
 Provides two public functions:
-    load_overrides()  ->  dict   Read boids_overrides.json and return a
+    load_overrides()  ->  dict   Read the settings file and return a
                                  validated, safe-to-splat dict of overrides.
     save_config(cfg)  ->  None   Persist all SimConfig fields to disk.
+
+Both use the file named by ``OVERRIDE_FILE``.  ``main.py --config`` points it at
+another profile (see ``CONFIG_FILES`` there).
 
 This module is intentionally free of rendering, simulation, and UI imports
 so it can be exercised in unit tests or future CLI tools without a display.
@@ -18,21 +21,32 @@ Format: a flat JSON object whose keys match ``SimConfig`` field names exactly.
 Only fields you want to change need to be present — defaults for the rest
 come from the code.  The file is created on the first ``save_config()`` call.
 
+Reference file
+--------------
+``config/reference_visit.json`` holds the final research reference (profile ``ref``).
+It is tracked by Git and read only: ``save_config()`` refuses to write it.
+
 Startup contract
 ----------------
 ``window_width`` and ``window_height`` are always set from the live window
 at runtime and are never read back from the file; stale screen dimensions
-from a previous session are silently dropped.
+from a previous session are silently dropped.  For the profile ``ref``, ``main.py``
+reads the size itself and opens the window with it.
 
 Invalid entries
 ---------------
-Any of the following are silently skipped so a partial or hand-edited file
-never crashes the app:
+Any of the following are silently skipped, so that a partial or hand-edited file
+does not stop the start:
   * Absent or unreadable file          → return {}
   * Top-level JSON is not an object    → return {}
   * Unknown field name                  → skip that key
   * Value has incompatible type         → skip that key (code default is used)
+  * Value outside the limits that ``SimConfig`` checks (``_RANGE_CHECKS``) -> skip that key
   * ``window_width`` / ``window_height``-> always skipped
+
+Settings without limits, which are most of the older ones, are checked for their type
+only.  A value that the simulation cannot use, such as a ``cell_size`` of 0, still stops
+the start.
 """
 
 from __future__ import annotations
@@ -72,6 +86,9 @@ from config.config import (
 
 # Override file lives at the project root (one level up from this package).
 OVERRIDE_FILE = pathlib.Path(__file__).parent.parent / "boids_overrides.json"
+
+# The final research reference.  save_config() never writes it, whatever OVERRIDE_FILE says.
+REFERENCE_FILE = pathlib.Path(__file__).resolve().parent / "reference_visit.json"
 
 # Fields that must be derived from the live window at startup.
 # Loading stale values from a previous session would break world geometry.
@@ -201,14 +218,14 @@ def _coerce(field_name: str, value: Any, hint: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 def load_overrides() -> dict[str, Any]:
-    """Read saved overrides from ``boids_overrides.json``.
+    """Read saved overrides from ``OVERRIDE_FILE``.
 
     Returns a ``dict`` of ``{field_name: value}`` pairs that are safe to
     splat directly into ``SimConfig(**overrides)``.
 
     The file is optional — an empty dict is returned when it is absent,
     unreadable, or empty.  Invalid or unrecognised entries are silently
-    dropped so a hand-edited file never stops the simulation from starting.
+    dropped (see "Invalid entries" above).
     """
     if not OVERRIDE_FILE.exists():
         return {}
@@ -312,7 +329,7 @@ def load_overrides() -> dict[str, Any]:
 
 
 def save_config(config: SimConfig) -> None:
-    """Persist all ``SimConfig`` fields to ``boids_overrides.json``.
+    """Persist all ``SimConfig`` fields to ``OVERRIDE_FILE``.
 
     The file is a flat, human-readable JSON object.  Colour tuples are
     written as JSON arrays (``[R, G, B, A]``).  The write is performed via
@@ -322,7 +339,15 @@ def save_config(config: SimConfig) -> None:
     ``window_width`` and ``window_height`` *are* written so that the file
     records a full snapshot; they are simply ignored on the next load (see
     ``_RUNTIME_FIELDS``).
+
+    Raises:
+        PermissionError: If ``OVERRIDE_FILE`` is the research reference.  Nothing is
+            written then, not even the temporary file.  It is an ``OSError``, so the
+            menu shows its usual message for a failed save.
+        OSError: If writing fails.
     """
+    if OVERRIDE_FILE.resolve() == REFERENCE_FILE.resolve():
+        raise PermissionError(f"the research reference is read only: {OVERRIDE_FILE}")
     data = dataclasses.asdict(config)
     text = json.dumps(data, indent=2)
     # Atomic replace: write to sibling temp file, then rename over target.

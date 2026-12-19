@@ -17,6 +17,18 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-19: Phase 12 closed, software consolidation (coordination D0055; task T0018; exp103).
+  Why: the research had left settings that the program still called "under test", and its final reference could not be started in the app.
+  What changed:
+
+  1. **Profile `ref`** — `python main.py --config ref` starts candidate K from the new [config/reference_visit.json](config/reference_visit.json) (all 184 settings) in a world of 1400 × 700 px. [config/config_io.py](config/config_io.py) `save_config()` refuses to write this file. [main.py](main.py) sets pyglet's `dpi_scaling` to "stretch" for this profile only, so that the world keeps its size on a Retina screen.
+  2. **Texts** — comments, docstrings and menu explanations say what each research setting is today: in the reference, an option that stays off, or rejected. `exp` is described as the owner's own settings. The row "Tgt shared pen" has an explanation now. The save hint of the menu no longer names one file for all profiles.
+  3. **Documentation** — sections 3, 5 and 6 below, with a table of all 29 research settings; [memory/DEV_NOTES.md](memory/DEV_NOTES.md).
+  4. **Tests** — [tests/tests.py](tests/tests.py) `TestMainConfigSwitch`: five new tests for the reference file, its protection, the start of each profile without a window, saving and loading every profile, and equal checks in files and code.
+
+  Not changed: every default, every rule, the settings of `exp` and `sim`, and how they start, load and save. No setting and no code path was removed.
+  Verified: 551/551 tests. Syntax trees of `sim/`, `rendering/`, `utils/` and `config/config.py` equal those of `3fd1657` without docstrings; a run of the saved settings (1,200 steps) ends in the same state in all 171 arrays; one world of the validation repeats exactly. The window of `ref` was not opened, so its appearance is unseen.
+
 - 2026-12-19: Phase 11 closed, integrated scientific validation (coordination D0051 to D0054; tasks T0014 to T0017; exp99 to exp102).
   Outcome B, "response to chances made by partners", on 60 sealed seeds evaluated once: eight fish get +0.78 [0.48, 1.09] sardines per fish-minute more than one, the sardines' fear of partners helps, and fish gain from the wounds partners have made (+0.60 [0.43, 0.78] over false information, if a wound costs 20% of the top speed). The lead is also shown without refill of the school (+0.93 [0.59, 1.26]). It is not shown if sardines weigh fish by distance, notice them from 100 px only, or, per minute, with a stomach of 23 sardines; part of it may rest on overlapping sardines. Level 2 stays; nothing is called robust. Candidate K (gain 3, mouth zone, visit economy, no penalty for shared targets) is the reference for visit worlds.
   No code change: all arms are settings or experiment harnesses; defaults and saved settings are unchanged.
@@ -739,8 +751,8 @@ Use supporting files for detail:
 Real-time 2D ecosystem simulation of sardine schooling, sailfish predation, and algae drift/feeding.
 
 Runtime and validation:
-- Run: `python main.py`
-- Tests: `python -m unittest tests.tests` (310 tests)
+- Run: `python main.py` (saved settings) or `python main.py --config ref` (research reference, section 3)
+- Tests: `python -m unittest tests.tests` (551 tests)
 - Benchmarks: `python -m tests.bench`
 
 Core capabilities:
@@ -789,8 +801,8 @@ Sardines:
 - Flee sailfish and active mouse predator.
 - `sardine_threat_rule` decides how near a sailfish must come: a fixed distance (default), or less for slow or for passing ones ([sim/threat.py](sim/threat.py)).
 - `sardine_escape_angle` (default 0 = straight away) turns the flight aside, away from the course of the sailfish.
-- `sardine_fear_shape` (default "circle"; experimental "egg") makes the zone in which a sailfish is noticed farthest ahead and narrower beside it (`sardine_fear_ahead`, `sardine_fear_side`); `sardine_fear_trail` (default off) adds a tail along its recent path that narrows with age.
-- `sardine_escape_side_hold` (default 0 = off; experimental) makes a sardine within that many degrees of the sailfish's course keep the side toward which it is swimming.
+- `sardine_fear_shape` (default "circle"; option "egg", only with the threat rule "distance") makes the zone in which a sailfish is noticed farthest ahead and narrower beside it (`sardine_fear_ahead`, `sardine_fear_side`); `sardine_fear_trail` (default off) adds a tail along its recent path that narrows with age.
+- `sardine_escape_side_hold` (default 0 = off; rejected for the research reference) makes a sardine within that many degrees of the sailfish's course keep the side toward which it is swimming.
 - Eat algae, reproduce by `sardine_eat_threshold`, starve by `sardine_starvation_time`.
 - Track `hunger_timer`, `food_counter`, and `age` (seconds).
 
@@ -826,6 +838,51 @@ Rendering:
 - HUD + optional population graph overlays.
 - Sardine color transition resets are handled to avoid stale-color carryover.
 - Renderer reconciliation safety-net detects and prunes stale cached shapes on count mismatch (no normal-path cost).
+
+### The research reference (candidate K)
+
+`python main.py --config ref` starts the final reference of the rules-based research, eight sailfish and 600 sardines in a world of 1400 × 700 px ([config/reference_visit.json](config/reference_visit.json), read only). It is the basis of the experiments on visits of 150 s, as close as the app can show it, and not a calibrated model: no value below is measured on sailfish or sardines. The defaults of the program and the saved settings (`exp`) are different on purpose.
+
+What differs from the research worlds:
+- Every fish starts half full, not at 0 to 40%. In one run the first two fish were full after 140 s. A full fish swims at its lowest speed and practically never gets hungry again.
+- Eaten sardines are not replaced, as in one variation of the final validation. Numbers do not grow either: births, starvation and algae are off.
+- The rules for wounds, for fear weighted by distance, and for fish that ignore each other exist only in the experiment programs. So the results of the validation cannot be repeated with the app.
+- The app always starts from the same places, follows real time (steps of at most 1/20 s instead of exactly 1/60 s), and does not end after 150 s.
+- A resized or full-screen window is another world, with another density.
+
+State of every setting that the research added or changed ("reference": the value in K is in the final reference):
+
+| Setting | Meaning | Default | K | State |
+| --- | --- | --- | --- | --- |
+| `sailfish_glide_length` | Coasting distance (px) over which a too fast fish slows down | 0 (off) | 500 | reference |
+| `sailfish_pursuit_turn_gain` | How strongly a fish corrects its course in a chase | 1 (off) | 3 | reference, with the mouth zone |
+| `sailfish_target_switch_gain` | Changes to a sardine it can reach this many seconds sooner | 0 (off) | 1 | reference |
+| `sailfish_target_check_interval` | Seconds between two such looks | 0.5 | 0.5 | reference |
+| `sailfish_target_reach_weight` | Prefers sardines within quick reach | 0 (off) | 0 | option, stays off |
+| `sailfish_target_shared_penalty_weight` | Avoids sardines that partners chase (older than the research) | 1.1 | 0 | reference: no penalty |
+| `sailfish_capture_handling_time` | Seconds after a catch without another catch | 0 (off) | 0.5 | reference |
+| `sailfish_unique_capture_ownership` | One sardine feeds one fish | off | on | reference |
+| `sailfish_handling_speed_mult` | Speed limit while handling a catch | 1 (off) | 1 | option, stays off |
+| `sailfish_capture_side_reach` | Eats only ahead, at most this far beside the course (px) | 0 (off) | 12 | reference |
+| `sailfish_mouth_front_reach` | Mouth zone: at most this far ahead (px) | 0 (off) | 18 | reference |
+| `sailfish_mouth_side_reach` | Mouth zone: at most this far beside (px) | 6 | 6 | reference |
+| `sailfish_effort_cost_enabled` | Energy is charged for effort, not for speed | off | on | reference |
+| `sailfish_sated_speed_mult` | Speed limit of a full fish | 1 (off) | 0.32 | reference |
+| `sailfish_energy_per_capture` | Energy from one sardine | 20 | 14,700 | reference |
+| `sailfish_energy_speed_cost` | Extra cost of swimming at 250 px/s | 3 | 3 | reference |
+| `sailfish_energy_hungry_below` | Reserve at which a full fish is hungry again | 40 | 0 | reference |
+| `sailfish_energy_sated_above` | Reserve from which a fish is full | 100 | 602,700 | reference |
+| `sailfish_energy_capacity` | Largest reserve | 140 | 602,700 | reference |
+| `sardine_threat_rule` | What makes a sailfish noticeable | `distance` | `speed` | reference; `approach` is exploratory |
+| `radius_flee_near` | Smallest notice distance under `approach` (px) | 45 | 45 | option; no effect in K |
+| `sardine_escape_angle` | Flight turned away from the fish's course (degrees) | 0 (off) | 30 | reference |
+| `sardine_escape_side_hold` | Keeps the side of flight close to that course (degrees) | 0 (off) | 0 | rejected |
+| `sardine_fear_shape` | Notice zone: circle or egg | `circle` | `circle` | egg: option, stays off |
+| `sardine_fear_ahead` | Reach of the egg ahead | 0.8 | 0.8 | belongs to the egg |
+| `sardine_fear_side` | Reach of the egg beside | 0.5 | 0.5 | belongs to the egg |
+| `sardine_fear_trail` | Tail of the egg along the fish's path | off | off | belongs to the egg |
+| `sardine_fear_trail_seconds` | Length of the tail (s) | 1.5 | 1.5 | belongs to the egg |
+| `sardine_fear_trail_end` | Width at the end of the tail | 0.2 | 0.2 | belongs to the egg |
 
 ---
 
@@ -864,9 +921,8 @@ Runtime menu:
 - PERFORMANCE: frame timing HUD toggle, baitball detect interval, GPU sardine forces toggle.
 - POWER MANAGEMENT: prevent system sleep toggle.
 - Visible rows: 16, with scrolling indicators.
-- A row can carry an explanation (`help_text` of `_MenuItem` and `_ToggleItem`), shown below the panel while it is selected. Currently used by SAILFISH — FLOCKING → Glide length, by SAILFISH — HUNTING → Tgt reach wt, and by ECOLOGY → Capture handling, Handling speed, Sated speed, and SF starvation.
-- The energy values other than the sated speed, and `sailfish_effort_cost_enabled`, have no menu row. Set them in [config/config.py](config/config.py) or [boids_overrides.json](boids_overrides.json).
-- `sailfish_unique_capture_ownership` has no menu row. Set it in [config/config.py](config/config.py) or [boids_overrides.json](boids_overrides.json).
+- A row can carry an explanation (`help_text` of `_MenuItem`, `_ToggleItem` and `_CycleItem`), shown below the panel while it is selected. Every menu row of a research setting (section 3) has one, and so has SF starvation. It names the value of the research reference where that differs from "off". The box holds about five lines.
+- Research settings without a menu row: the energy values other than the sated speed, `sailfish_effort_cost_enabled`, `sailfish_unique_capture_ownership`, `sailfish_target_check_interval` and `radius_flee_near`. Set them in the settings file of the profile.
 
 Sardine color controls in menu:
 - Color driver (velocity/age)
@@ -874,9 +930,19 @@ Sardine color controls in menu:
 - Velocity channel weights
 - Age gradient seconds
 
+Profiles (`python main.py --config NAME`; [main.py](main.py) `CONFIG_FILES`):
+
+| Profile | Settings file | Saving |
+| --- | --- | --- |
+| `exp` (default) | `boids_overrides.json`: the owner's own settings | writes that file |
+| `sim` | `boids_overrides_backup_2026-12-17.json`: the earlier everyday settings | writes that file |
+| `ref` | [config/reference_visit.json](config/reference_visit.json): the research reference (section 3) | refused: the menu shows its error message, nothing is written |
+
+The first two files are git-ignored. `exp` without its file means the code defaults; the other two stop the start if their file is missing. `ref` sets the world to the size in its file, whatever the screen; the others take it from the window.
+
 Persistence:
-- Save to [boids_overrides.json](boids_overrides.json) via atomic write.
-- Load with type coercion + enum validation + migration support.
+- Save to the file of the profile via atomic write.
+- Load with type coercion, enum and range checks, and migration. Values that fail are skipped and the default counts. Settings with limits are checked by the same functions in `SimConfig`.
 
 Keyboard controls (global):
 - `V`: cycle sardine color palette
@@ -894,6 +960,11 @@ Keyboard controls (global):
 - Cross-field radius constraints are not hard-enforced in menu logic.
 - `cell_size` is not auto-adjusted when radii are changed live.
 - No in-app undo/reset-to-defaults flow.
+- `exp` and `sim` do not read the size of the screen: `pyglet.canvas` does not exist in pyglet 2.1, so `main.py` falls back to a window of 1400 × 700 points. Where pyglet counts physical pixels (Retina), the world is then twice as wide and high until the window is enlarged.
+- Below 500 sardines their forces are computed one by one, from 500 on as arrays or, with `sardine_use_gpu`, on the graphics card. The first two agree to rounding. The card works with 32-bit numbers, so a sardine almost exactly on a limit of a rule can be treated differently for one step.
+- With about 6,000 sardines and 16 sailfish one step of the simulation alone takes about 16 ms (Apple Silicon, graphics card on), as long as a whole frame at 60 per second. The research reference needs about 6 ms, and a little more once fewer than 500 sardines are left.
+- A settings file with energy marks that contradict each other loses all three; in code they raise an error.
+- Most older settings have no limits. A hand-edited file with, for example, `cell_size` or `target_fps` 0 or a negative number of animals still stops the start.
 
 ---
 

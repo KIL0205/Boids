@@ -162,21 +162,22 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     _MenuItem("Flee weight",     "weight_flee",              0.5,   5.0,   0.0,   30.0),
     _MenuItem("Flee radius",     "radius_flee",              5.0,  50.0,  20.0,  300.0),
     _CycleItem("Threat rule",    "sardine_threat_rule", SARDINE_THREAT_RULES,
-               help_text="When sardines notice a sailfish within Flee radius. "
-                         "distance: always. Experimental: speed: slow fish only "
-                         "when nearer; approach: only motion towards them counts."),
+               help_text="Sardines notice a sailfish within Flee radius. "
+                         "distance: always. speed: a slow one only nearer. "
+                         "approach: by motion towards them; exploratory. "
+                         "Research reference: speed."),
     _MenuItem("Escape angle",    "sardine_escape_angle",     5.0,  15.0,   0.0,   90.0,
               help_text="When sardines flee, they turn away from the course of "
-                        "the sailfish by this many degrees. Experimental; 30 is "
-                        "under test. At 0 they flee straight away from the fish."),
+                        "the sailfish by this many degrees. At 0 they flee "
+                        "straight away from the fish. Research reference: 30."),
     _MenuItem("Side hold",       "sardine_escape_side_hold", 1.0,   5.0,   0.0,   45.0,
               help_text="Within this many degrees of the sailfish's course, a "
                         "fleeing sardine keeps turning the way it already swims. "
-                        "Experimental; 12 is under test. 0 = off."),
+                        "Tested and rejected for the research reference. 0 = off."),
     _CycleItem("Fear shape",     "sardine_fear_shape", SARDINE_FEAR_SHAPES,
                help_text="Where sardines notice a sailfish. circle: Flee radius "
-                         "around it. egg: farther ahead than beside it (Fear ahead, "
-                         "Fear side). Experimental."),
+                         "around it (research reference). egg: farther ahead than "
+                         "beside it; an option, only with Threat rule: distance."),
     _MenuItem("Fear ahead",      "sardine_fear_ahead",       0.05,  0.2,   0.3,    1.0,
               help_text="How far straight ahead of a sailfish sardines notice it, as "
                         "a fraction of Flee radius. Only with Fear shape: egg."),
@@ -217,7 +218,8 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     _MenuItem("Glide length",    "sailfish_glide_length",   50.0, 250.0,   0.0, 2000.0,
               help_text="How far a sailfish coasts (px). Over this distance a "
                         "fish that is too fast loses 63 % of its speed. "
-                        "0 = off: speed limits act at once."),
+                        "0 = off: speed limits act at once. "
+                        "Research reference: 500."),
     # Sailfish-to-sailfish flocking
     _MenuItem("SF sep weight",   "weight_sailfish_separation",  0.1,   1.0,   0.0,   10.0),
     _MenuItem("SF sep radius",   "radius_sailfish_separation",  2.0,  20.0,   5.0,  200.0),
@@ -245,15 +247,20 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     _MenuItem("Tgt spd wt",      "sailfish_target_speed_weight",   0.1,  0.5,  0.0,   5.0),
     _MenuItem("Tgt edge wt",     "sailfish_target_edge_weight",    0.1,  0.5,  0.0,   5.0),
     _MenuItem("Tgt hunger wt",   "sailfish_target_hunger_weight",  0.05, 0.2,  0.0,   3.0),
-    _MenuItem("Tgt shared pen",  "sailfish_target_shared_penalty_weight", 0.1, 0.5, 0.0, 5.0),
+    _MenuItem("Tgt shared pen",  "sailfish_target_shared_penalty_weight", 0.1, 0.5, 0.0, 5.0,
+              help_text="How much less a sailfish wants a sardine for each other "
+                        "sailfish that already chases it. 0 = off, as in the "
+                        "research reference."),
     _MenuItem("Tgt reach wt",    "sailfish_target_reach_weight",   0.1,  0.5,  0.0,   5.0,
               help_text="Preference for sardines the fish can be at soon, given "
                         "its speed and heading. Counts only while it may eat, "
-                        "not near a baitball. 0 = off."),
+                        "not near a baitball. 0 = off, as in the research "
+                        "reference."),
     _MenuItem("Tgt switch gain", "sailfish_target_switch_gain",    0.1,  0.5,  0.0,   4.0,
               help_text="A hungry fish changes to another sardine if it can be "
                         "there at least this many seconds sooner. It looks "
-                        "every 0.5 s, not in bursts. 0 = off."),
+                        "every 0.5 s, not in bursts. 0 = off. "
+                        "Research reference: 1."),
     _MenuItem("Tgt decision m",  "sailfish_target_decision_margin", 0.02, 0.1, 0.0, 2.0),
     # School-pressure / orbit bias (activates when no target, school dense)
     _MenuItem("Pressure str",    "sailfish_school_pressure_strength",        0.1, 0.5, 0.0, 5.0),
@@ -263,7 +270,8 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     _MenuItem("Turn gain",       "sailfish_pursuit_turn_gain",     0.1,  0.5,  1.0,  10.0,
               help_text="How fast a fish corrects its course to its target. It "
                         "turns with full strength at smaller errors, not "
-                        "harder than before. 3 is under test. 1 = off."),
+                        "harder than before. 1 = off. Research reference: 3, "
+                        "with Mouth front 18."),
     _MenuItem("No-sar timeout",  "sailfish_no_sardines_timeout",   0.5,  2.0,  1.0,  30.0),
     # Baitball detection / cooperative herding
     _ToggleItem("Baitball detect", "sailfish_baitball_enabled"),
@@ -355,32 +363,35 @@ _ROWS: list[_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _GroupRow] = [
     # Sailfish
     _MenuItem("Sailfish eat r",  "sailfish_eat_radius",      1.0,   5.0,  10.0,   80.0),
     _MenuItem("Side reach",      "sailfish_capture_side_reach", 1.0, 5.0,   0.0,   80.0,
-              help_text="Sailfish eat only sardines in front of them, at most this "
-                        "many pixels to the side of their course. Experimental; "
-                        "12 is under test. At 0 any sardine within eat r counts."),
+              help_text="Sailfish eat only sardines ahead, at most this many "
+                        "pixels beside their course. At 0 any sardine within "
+                        "eat r counts. Research reference: 12, not measured on "
+                        "sailfish."),
     _MenuItem("Mouth front",     "sailfish_mouth_front_reach", 1.0, 5.0,    0.0,   80.0,
               help_text="Sailfish eat a sardine they touch only if it is at most this "
-                        "many pixels ahead and Mouth side beside. 18 is under test, "
-                        "not measured on sailfish. 0 = off."),
+                        "many pixels ahead and Mouth side beside. 0 = off. "
+                        "Research reference: 18, not measured on sailfish."),
     _MenuItem("Mouth side",      "sailfish_mouth_side_reach", 1.0,  5.0,    0.0,   80.0,
               help_text="With Mouth front above 0: how many pixels beside its course "
-                        "a sailfish can eat a sardine. 6 is under test, "
+                        "a sailfish can eat a sardine. Research reference: 6, "
                         "not measured on sailfish."),
     _MenuItem("Capture handling", "sailfish_capture_handling_time", 0.05, 0.5, 0.0, 5.0,
               decimals=2,
               help_text="Capture handling time (s): after a successful capture, "
                         "that sailfish cannot capture again for this long. "
-                        "It keeps hunting. 0 = off."),
+                        "It keeps hunting. 0 = off. Research reference: 0.5."),
     _MenuItem("Handling speed",  "sailfish_handling_speed_mult", 0.01, 0.1, 0.1, 1.0,
               decimals=2,
               help_text="Speed limit during capture handling, as a share of "
                         "Sailfish speed. Also limits bursts. "
-                        "Never below the minimum speed. 1 = off."),
+                        "Never below the minimum speed. 1 = off, as in the "
+                        "research reference."),
     _MenuItem("Sated speed",     "sailfish_sated_speed_mult", 0.01, 0.1, 0.1, 1.0,
               decimals=2,
               help_text="Speed limit of a fish with a well-filled energy "
                         "reserve, as a share of Sailfish speed. Also limits "
-                        "bursts. Never below the minimum speed. 1 = off."),
+                        "bursts. Never below the minimum speed. 1 = off. "
+                        "Research reference: 0.32."),
     _MenuItem("Sailfish repro",  "sailfish_eat_threshold",   1.0,   5.0,   0.0,   75.0),
     _MenuItem("Sailfish max",    "sailfish_max_count",       1.0,   5.0,   0.0,  200.0),
     _ToggleItem("SF starvation", "sailfish_starvation_enabled",
@@ -484,7 +495,7 @@ def _footer_text(item: "_MenuItem | _ToggleItem | _CycleItem | _SaveRow | _Group
     if isinstance(item, _GroupRow):
         return ""
     if isinstance(item, _SaveRow):
-        return "  \u21b5 Enter / \u2190\u2192  \u00b7  saves to boids_overrides.json"
+        return "  \u21b5 Enter / \u2190\u2192  \u00b7  saves to the profile's file"
     if isinstance(item, (_ToggleItem, _CycleItem)):
         opts_str = " / ".join(item.options) if isinstance(item, _CycleItem) else "on / off"
         return f"  \u2190\u2192 or \u21b5 Enter  \u00b7  {opts_str}"

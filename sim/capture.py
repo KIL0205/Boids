@@ -44,8 +44,8 @@ limits and ties work as above.  A sardine that is touched but not eaten stays un
 nothing records the touch.
 
 This is the shape of a reach, not a strike: no time, no chance, no injury, no extra cost.
-The values under test, 12 px and for the mouth zone 18 px ahead and 6 px beside, are
-assumptions and not measured on sailfish.
+The values of the research reference, 12 px and for the mouth zone 18 px ahead and 6 px
+beside, are assumptions and not measured on sailfish.  By default both rules are off.
 """
 
 from __future__ import annotations

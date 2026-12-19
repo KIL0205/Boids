@@ -5,11 +5,13 @@ Entry point for the sardine/sailfish boid simulation.
 
 Run with:
     python main.py                 # same as --config exp
-    python main.py --config exp    # saved settings aligned with the research reference
+    python main.py --config exp    # the owner's own saved settings
     python main.py --config sim    # the earlier everyday settings (backup of 2026-12-17)
+    python main.py --config ref    # the final research reference, cannot be saved
 
 ``--config`` picks the settings file that is loaded at start and written by the
-menu's "Save to file", so saving under one profile never changes the other.
+menu's "Save to file", so saving under one profile never changes the other.  The
+file of ``ref`` is never written: saving shows an error there.
 
 Wires together Config → Simulation → Renderer and hands control to
 the pyglet event loop.  All simulation logic lives in simulation.py;
@@ -22,6 +24,7 @@ Dependencies:
 from __future__ import annotations
 
 import argparse
+import json
 import pathlib
 import sys
 import time
@@ -40,12 +43,16 @@ from utils import sleep_prevention
 _REPO = pathlib.Path(__file__).resolve().parent
 
 # Settings file of each --config profile.
-#   exp — boids_overrides.json: the research reference (A8K1F at fcffb8e) for every
-#         experimentally derived value, with the everyday world kept.
-#   sim — the earlier everyday settings, saved before that alignment on 2026-12-17.
+#   exp — boids_overrides.json: the owner's own settings.  They use many values from the
+#         research but are not its reference (other threat rule and side reach, no mouth
+#         zone, a much larger world).
+#   sim — the earlier everyday settings, saved on 2026-12-17.
+#   ref — the final research reference for short visits, as close as the app can show it
+#         (PROJECT_LOG.md, section 3).  save_config() refuses to write this file.
 CONFIG_FILES: dict[str, pathlib.Path] = {
     "exp": _REPO / "boids_overrides.json",
     "sim": _REPO / "boids_overrides_backup_2026-12-17.json",
+    "ref": config_io.REFERENCE_FILE,
 }
 
 
@@ -63,8 +70,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Sardine schooling and sailfish hunt simulation.")
     parser.add_argument(
         "--config", choices=tuple(CONFIG_FILES), default="exp",
-        help="settings profile: exp = research-aligned values (default), "
-             "sim = the earlier everyday settings")
+        help="settings profile: exp = your own saved settings (default), "
+             "sim = the earlier everyday settings, "
+             "ref = the final research reference (cannot be saved)")
     return parser.parse_args(argv)
 
 
@@ -78,15 +86,32 @@ def select_config(profile: str) -> pathlib.Path:
         The file now used by ``load_overrides()`` and ``save_config()``.
 
     Raises:
-        SystemExit: If the "sim" file does not exist (without it the profile would
-            silently run the code defaults).  A missing "exp" file means the code
-            defaults, as before.
+        SystemExit: If the "sim" or "ref" file does not exist (without it the
+            profile would silently run the code defaults).  A missing "exp" file
+            means the code defaults, as before.
     """
     path = CONFIG_FILES[profile]
     if profile != "exp" and not path.exists():
         raise SystemExit(f"--config {profile}: settings file not found: {path}")
     config_io.OVERRIDE_FILE = path
     return path
+
+
+def saved_window_size(path: pathlib.Path) -> tuple[int, int]:
+    """Read the world size from a settings file.
+
+    ``load_overrides()`` leaves the size out on purpose, because the other profiles
+    take it from the live window.  The ``ref`` profile needs it: the number of animals
+    belongs to a world of this size.
+
+    Args:
+        path: A settings file that holds ``window_width`` and ``window_height``.
+
+    Returns:
+        Width and height in world pixels.
+    """
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    return int(saved["window_width"]), int(saved["window_height"])
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -100,12 +125,19 @@ def main(argv: list[str] | None = None) -> None:
     settings_file = select_config(args.config)
     print(f"Settings: --config {args.config} ({settings_file.name})", file=sys.stderr)
 
-    # Detect screen dimensions; fall back to safe defaults if unavailable.
-    try:
-        screen = pyglet.canvas.get_display().get_default_screen()
-        W, H = screen.width, screen.height
-    except Exception:
-        W, H = 1400, 700
+    if args.config == "ref":
+        # The world keeps the size in the file on every screen.  By default pyglet
+        # counts physical pixels, which would double both sides on a Retina screen and
+        # leave a quarter of the density.  "stretch" enlarges only the picture.
+        pyglet.options.dpi_scaling = "stretch"
+        W, H = saved_window_size(settings_file)
+    else:
+        # Detect screen dimensions; fall back to safe defaults if unavailable.
+        try:
+            screen = pyglet.canvas.get_display().get_default_screen()
+            W, H = screen.width, screen.height
+        except Exception:
+            W, H = 1400, 700
 
     # Create the window FIRST — on macOS the OS may adjust dims for the menu
     # bar / dock, so we read back window.width/height as the true client area.
@@ -116,6 +148,9 @@ def main(argv: list[str] | None = None) -> None:
         caption=f"Sardine Schooling & Sailfish Hunt [{args.config}]",
         resizable=True,
     )
+    if args.config == "ref" and (window.width, window.height) != (W, H):
+        print(f"Warning: the world is {window.width} x {window.height} px, not {W} x {H}; "
+              "this is not the research reference.", file=sys.stderr)
 
     config = SimConfig(
         window_width=window.width,

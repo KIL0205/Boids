@@ -27,8 +27,9 @@ leaves out the motion of the sardine on purpose.  With the speed at which the ga
 closes instead, a sardine that flees successfully would stop noticing its pursuer.
 Nothing here reads the state, target, or energy of a sailfish.
 
-The square root follows from fleeing when something grows quickly in view.  All numbers
-are exploratory, not measured on sardines.
+The square root follows from fleeing when something grows quickly in view.  The research
+reference uses ``"speed"``; ``"approach"`` is an exploratory alternative.  All numbers are
+exploratory, not measured on sardines.
 
 Direction
 ---------
@@ -60,8 +61,8 @@ With 0 this is the rule above, bit for bit.  If the escape angle is at least ``h
 acts only ahead of the sailfish, within ``hold`` of its course; behind it the wake test
 decides first.  It does nothing if the escape angle is 0.  Nothing is remembered: a
 sailfish whose course swings past the limit changes the side again.  The value has no
-measured source; 12 degrees is under test because the sailfish aims at most about 11
-degrees ahead of a fleeing sardine.  ``t`` uses the velocity in px/s, as the original
+measured source; 12 degrees was tested, because the sailfish aims at most about 11
+degrees ahead of a fleeing sardine, and rejected for the research reference.  ``t`` uses the velocity in px/s, as the original
 fallback did, so its sign is that of the sardine's heading.
 
 The turned vector still has length 1.  With several sailfish, each vector is turned for
@@ -71,7 +72,7 @@ is remembered from step to step.
 The idea follows the flee angle of Bartashevich et al. 2024 (Communications Biology,
 doi:10.1038/s42003-024-07267-2).  In their model of a school under attack, 30 degrees kept
 the predator furthest away; it is not a measured angle.  The rule here is a simplified
-adaptation of theirs and not calibrated.
+adaptation of theirs and not calibrated.  The research reference uses 30 degrees.
 
 Shape
 -----
@@ -97,8 +98,9 @@ than ``MIN_COURSE_SPEED`` has no course: its nose stays on it.  The path is foll
 across the world edge.  Where the record is shorter than ``T`` (a new fish, the trail
 just switched on, the window resized), the older nodes stay at the oldest place.  Escape
 direction and strength are unchanged: a sardine flees straight away from the fish, not
-from the trail.  Nothing here reads the state or target of a sailfish.  All numbers are
-exploratory, not measured on sardines.
+from the trail.  Nothing here reads the state or target of a sailfish.  The egg is an
+option that stays off, also in the research reference.  All numbers are exploratory, not
+measured on sardines.
 
 Versions
 --------

@@ -13,17 +13,20 @@ interactions with other fields, and recommended tuning guidance.
 
 Override mechanism
 ------------------
-At startup, ``config_io.py`` reads ``boids_overrides.json`` and replaces
-any fields listed there via ``dataclasses.replace()``.  The live config
-menu (TAB) further replaces fields at runtime.  Neither mechanism changes
-this file — all changes are ephemeral or written back to the JSON file.
-Keep this file's defaults as the stable "clean slate" baseline.
+At startup, ``config_io.py`` reads the settings file of the chosen profile
+(``main.py --config``; ``boids_overrides.json`` by default), and its values take
+the place of the defaults below.  The live config menu (TAB) replaces fields at
+runtime.  Neither mechanism changes this file: all changes are ephemeral or
+written to the profile's file with the in-app Save (S key).
 
-JSON override alignment
------------------------
-When both files carry the same field, they must agree.  After any tuning
-session, use the in-app Save (S key) to write the current state back to
-``boids_overrides.json`` so the two files stay synchronized.
+Defaults, profiles, and the research reference
+----------------------------------------------
+Settings file and defaults need not agree.  The rules added by the research are off
+by default, so that a settings file that does not name them keeps its behaviour;
+keep them off.  Where a comment below says "research reference", it means the final
+one for short visits: ``config/reference_visit.json``, started with
+``main.py --config ref``.  It is a reference for experiments, not a calibrated model.
+PROJECT_LOG.md, section 3, lists every research setting with its state.
 """
 
 import math
@@ -710,7 +713,7 @@ class SimConfig:
     # than it wants to be loses 63 % of its speed over this distance (more over each
     # further one), and brakes on top of that where its steering points backwards.
     #     0         off: speed limits cut the speed within one step, as before
-    #     250-1000  the range that was studied; 500 is the main value
+    #     250-1000  the range that was studied; 500 in the research reference
     # Above 0 the sum of all steering forces is also limited to that of a full chase
     # (sailfish_max_force times the larger pursuit weight, times the burst multiplier in
     # a burst), and a fish below sailfish_min_speed speeds up instead of jumping there.
@@ -781,8 +784,9 @@ class SimConfig:
     # about 10 instead of 29 degrees).  The greatest steering force, the top speed,
     # and the tightest turn stay the same (sim/sailfish.py, sharpen_turn).
     # A sated fish that still follows a sardine steers as with 1.
-    # Experimental: 3 is the value under test.  It was chosen for the simulation and
-    # not measured on sailfish.  Must be from 1 to 10.  Takes effect at once.
+    # Research reference: 3, together with the mouth zone (sailfish_mouth_front_reach).
+    # The value was chosen for the simulation and not measured on sailfish.  Must be from
+    # 1 to 10.  Takes effect at once.
     sailfish_pursuit_turn_gain: float = 1.0
 
     # Force weight on the individual-target predictive pursuit steer.
@@ -1344,7 +1348,7 @@ class SimConfig:
 
     # Shared-target penalty: score subtraction per nearby sailfish already
     # holding the same sardine as target.  Encourages target spreading across
-    # edge fish when alternatives exist.
+    # edge fish when alternatives exist.  Research reference: 0 (no penalty).
     sailfish_target_shared_penalty_weight: float = 1.1
 
     # Quick-reach score weight.  Prefers sardines the fish can be at soon, given
@@ -1359,9 +1363,10 @@ class SimConfig:
     # handling time left) and no baitball is being tracked, because baitball
     # hunting compares target scores with another score.
     # 0.0 disables the mechanism and reproduces the original choices exactly.
-    # Must be >= 0 and <= 5 (checked in __post_init__).  Every positive value is
-    # exploratory; 2.0 is the value under test.  Live changes act on the next
-    # choice; like every live change, they also release the present targets.
+    # Must be >= 0 and <= 5 (checked in __post_init__).  An option that stays off, also
+    # in the research reference: 2.0 was tried and not followed up, and every positive
+    # value is exploratory.  Live changes act on the next choice; like every live
+    # change, they also release the present targets.
     sailfish_target_reach_weight: float = 0.0
 
     # Changing the target during a pursuit.  Without it a sailfish follows its target
@@ -1376,8 +1381,8 @@ class SimConfig:
     # choice.  It touches no burst, cooldown, recovery, or handling timer.  There is
     # no check during a burst, recovery, or handling, while sated, or near a baitball.
     # 0.0 disables the mechanism and reproduces the original pursuits exactly.
-    # Must be >= 0 and <= 4 (checked in __post_init__).  Every positive value is
-    # exploratory; 1.0 s is the value under test.
+    # Must be >= 0 and <= 4 (checked in __post_init__).  Research reference: 1.0 s.
+    # Every positive value is exploratory, not measured on sailfish.
     sailfish_target_switch_gain: float = 0.0
 
     # Seconds from choosing a target to the first check, and from check to check.  The
@@ -1502,7 +1507,8 @@ class SimConfig:
     #                 the sardine counts. Passing and departing fish are ignored
     #                 until they are within radius_flee_near.
     # Changes only the distance, not the direction or strength of flight.
-    # "speed" and "approach" are experimental, and not measured on sardines.
+    # Research reference: "speed".  "approach" is an exploratory alternative.  Neither is
+    # measured on sardines.
     # The mouse predator is not affected.  Takes effect at once when changed.
     sardine_threat_rule: str = "distance"
 
@@ -1518,8 +1524,8 @@ class SimConfig:
     # opposite to that course (sim/threat.py).  With several sailfish, each escape vector
     # is turned before they are added.
     # Changes only the direction, not the distance, strength, or speed of flight.
-    # Experimental: 30 is the value under test, published for a different model of
-    # sardines and marlin, and not calibrated here.  Must be from 0 to 90.
+    # Research reference: 30, published for a different model of sardines and marlin, and
+    # not calibrated here.  Must be from 0 to 90.
     # The mouse predator is not affected.  Takes effect at once when changed.
     sardine_escape_angle: float = 0.0
 
@@ -1528,8 +1534,9 @@ class SimConfig:
     # is decided by position unless the sardine lies within 0.06 degrees of the course
     # (original rule, bit for bit).  No memory: the side changes again once the course
     # is farther off than this.  Acts only if sardine_escape_angle is above 0; behind a
-    # sailfish the wake test decides first (sim/threat.py).  Experimental: 12 is the value
-    # under test, derived from the model's aiming, not measured.  Must be from 0 to 45.
+    # sailfish the wake test decides first (sim/threat.py).  Rejected for the research
+    # reference, which uses 0.  The value that was tested, 12, is derived from the model's
+    # aiming, not measured.  Must be from 0 to 45.
     # The mouse predator is not affected.  Takes effect at once when changed.
     sardine_escape_side_hold: float = 0.0
 
@@ -1542,7 +1549,8 @@ class SimConfig:
     # Changes only where a sailfish is noticed: sardines still flee straight away from
     # the fish itself, with the same strength.  Acts only with sardine_threat_rule
     # "distance"; the other rules keep their own zone.  The mouse predator is not
-    # affected.  Experimental: the values are not measured on sardines.
+    # affected.  The egg is an option that stays off; it was never tested for the research
+    # reference, and its values are not measured on sardines.
     sardine_fear_shape: str = "circle"
 
     # Reach of the "egg" straight ahead of the sailfish, as a fraction of radius_flee.
@@ -1747,8 +1755,8 @@ class SimConfig:
     # Changes only which sardine can be eaten, not how sailfish steer or choose: a
     # fish still aims as if sailfish_eat_radius were enough in every direction.
     # Values from sailfish_eat_radius upwards only demand "ahead".
-    # Experimental: 12 is the value under test, an assumption and not measured on
-    # sailfish.  Must be from 0 to 10,000.  Takes effect at once when changed.
+    # Research reference: 12, an assumption and not measured on sailfish.  Must be from 0
+    # to 10,000.  Takes effect at once when changed.
     sailfish_capture_side_reach: float = 0.0
 
     # Mouth zone: touching a sardine is not yet eating it (pixels).  0 = off: the
@@ -1761,9 +1769,8 @@ class SimConfig:
     # nothing; such touches are not counted.
     # Changes only which sardine is eaten: the sailfish still aims and chooses as if
     # sailfish_eat_radius were enough, so it does not know that its mouth is smaller.
-    # Experimental: 18 ahead and 6 beside are the values under test, assumptions and
-    # not measured on sailfish.  Both must be from 0 to 10,000.  Take effect at once
-    # when changed.
+    # Research reference: 18 ahead and 6 beside, assumptions and not measured on
+    # sailfish.  Both must be from 0 to 10,000.  Take effect at once when changed.
     sailfish_mouth_front_reach: float = 0.0
 
     # Reach of the mouth zone to each side of the course (pixels).  Does nothing while
@@ -1780,7 +1787,8 @@ class SimConfig:
     # The next capture is possible in the first step at which the full time has
     # passed, so the effective duration is rounded up to whole steps.
     # Must be finite and >= 0 (checked in __post_init__).  No handling time has
-    # been measured for sailfish, so every positive value is exploratory.
+    # been measured for sailfish, so every positive value is exploratory.  Research
+    # reference: 0.5.
     # Live changes: a longer value applies from the next capture; a shorter
     # value also shortens timers that are already running.
     # Interaction: a positive value always enforces unique capture ownership.
@@ -1793,7 +1801,7 @@ class SimConfig:
     # and does not look for another sardine in that step.
     # False exists only to reproduce historical results exactly; double credit
     # is not a desired behaviour.  The setting can be used without a handling
-    # time, so that the correction can be evaluated on its own.
+    # time, so that the correction can be evaluated on its own.  Research reference: True.
     sailfish_unique_capture_ownership: bool = False
 
     # Economical swimming while handling a capture.  As long as the handling
@@ -1806,8 +1814,9 @@ class SimConfig:
     # also has no effect without a handling time.
     # Must be > 0 and <= 1 (checked in __post_init__).  With cruise 250 px/s and
     # minimum 80 px/s, values below 0.32 all give 80 px/s.
-    # Every value below 1.0 is exploratory: no swimming speed during handling has
-    # been measured for sailfish.  Live changes apply from the next step.
+    # An option that stays off, also in the research reference.  Every value below 1.0 is
+    # exploratory: no swimming speed during handling has been measured for sailfish.
+    # Live changes apply from the next step.
     sailfish_handling_speed_mult: float = 1.0
 
     # ── Energy reserve of each sailfish (sim/energy.py) ─────────────────
@@ -1829,6 +1838,7 @@ class SimConfig:
     # coasting costs no more than rest, and braking costs energy too (a quarter of the
     # same work of pushing).  At a steady speed the cost stays the formula above.  Needs
     # a glide length above 0; otherwise it has no effect.  See sim/energy.py.
+    # Research reference: True.
     sailfish_effort_cost_enabled: bool = False
 
     # Economical swimming while sated.  A sated fish cannot swim faster than
@@ -1837,13 +1847,17 @@ class SimConfig:
     # bursts, scares sardines, and eats what comes within reach.  Steering aims at
     # the current limit, as in every state.  If the handling limit applies as well,
     # the lower one counts.
-    # 1.0 disables the limit.  Must be > 0 and <= 1.
+    # 1.0 disables the limit.  Must be > 0 and <= 1.  Research reference: 0.32.
     sailfish_sated_speed_mult: float = 1.0
 
     # Units added per credited capture.  Must be > 0.  A sardine feeds at most one
     # reserve.  When sailfish_unique_capture_ownership is off, the original rule also
     # gives food for a sardine that a partner took, or that starved, in the same step;
     # such food adds no energy.
+    # 20 and the marks below (40, 100, 140) are an economy with abstract time: a few
+    # meals fill a fish, and it is soon hungry again.  The research reference is made for
+    # one visit of 150 s in real time: 14,700 units per sardine, hungry from 0, full and
+    # at capacity at 602,700.
     sailfish_energy_per_capture: float = 20.0
 
     # Extra units per second at 250 px/s.  Must be >= 0; 0 charges time only.  The

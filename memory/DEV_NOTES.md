@@ -56,6 +56,15 @@ Rule:
 
 ---
 
+## Research Settings and the Reference Profile
+
+- The rules by which sardines notice and flee a sailfish exist three times: one by one ([sim/sardine.py](../sim/sardine.py)), as arrays ([sim/simulation.py](../sim/simulation.py)) and on the graphics card ([sim/sardine_gpu.py](../sim/sardine_gpu.py)). Change all three together; `TestSardineThreat`, `TestSardineEscapeAngle`, `TestSardineEscapeSideHold` and `TestSardineFearTrail` compare them.
+- The research rules stay off by default. Settings files that do not name a setting rely on that: the saved `exp` file has no mouth zone, and older reference files name fewer settings.
+- [config/reference_visit.json](../config/reference_visit.json) (profile `ref`) cannot be saved from the app, and a test pins its hash. A new setting must be added to it with its "off" value (then update `REFERENCE_SHA` in the tests). A new reference gets a new file.
+- A setting with limits needs its check twice: in `SimConfig.__post_init__` and in `_RANGE_CHECKS` of [config/config_io.py](../config/config_io.py). `test_files_and_code_check_settings_alike` fails if one is missing.
+
+---
+
 ## Renderer Shape-Map Safety Pattern
 
 Side-channel + shape-map pattern in [rendering/renderer.py](../rendering/renderer.py):
