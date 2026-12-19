@@ -17,6 +17,10 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-18: Phase 7 closed, energy and satiation calibration (coordination D0031, D0036, D0038; tasks T0006 to T0008; exp92, exp93).
+  Outcome: the visit economy V (`experiments/exp92_visit_economy/visit7.json`) is the energy economy of short-visit research worlds, with pursuit gain 3 and the mouth zone. Under V eight fish get +1.04 [0.30, 1.79] sardines per fish-minute more than one and pay less per sardine. Level 2 help, from sardines fleeing partners, was shown again under it (T0008).
+  No code change: V is a research configuration file; defaults and saved settings are unchanged.
+
 - 2026-12-18: Optional mouth zone of hunting sailfish (uncommitted; coordination task T0005, experiment exp91).
   Why: a sardine that a sailfish touched was always eaten. With the mouth zone a touch can fail. Off by default, so default behavior is unchanged.
   What changed:
