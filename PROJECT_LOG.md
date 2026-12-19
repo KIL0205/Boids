@@ -17,6 +17,10 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-19: Phase 8 closed, persistent prey vulnerability (coordination D0040, D0042; tasks T0009, T0010; exp94, exp95).
+  Outcome: if a failed touch slows a sardine to 80% for the visit (an assumption), fish that hurt none eat +0.75 [0.31, 1.18] more hurt sardines a minute; no total gain shown. The rule is an option, not the reference. The help through sardines a fish was not chasing rests mainly on sardines fearing all noticed fish equally (T0010); equal weights stay in the reference.
+  No code change: both rules exist only in experiment harnesses.
+
 - 2026-12-18: Phase 7 closed, energy and satiation calibration (coordination D0031, D0036, D0038; tasks T0006 to T0008; exp92, exp93).
   Outcome: the visit economy V (`experiments/exp92_visit_economy/visit7.json`) is the energy economy of short-visit research worlds, with pursuit gain 3 and the mouth zone. Under V eight fish get +1.04 [0.30, 1.79] sardines per fish-minute more than one and pay less per sardine. Level 2 help, from sardines fleeing partners, was shown again under it (T0008).
   No code change: V is a research configuration file; defaults and saved settings are unchanged.
