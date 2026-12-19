@@ -17,6 +17,10 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-19: Phase 11 closed, integrated scientific validation (coordination D0051 to D0054; tasks T0014 to T0017; exp99 to exp102).
+  Outcome B, "response to chances made by partners", on 60 sealed seeds evaluated once: eight fish get +0.78 [0.48, 1.09] sardines per fish-minute more than one, the sardines' fear of partners helps, and fish gain from the wounds partners have made (+0.60 [0.43, 0.78] over false information, if a wound costs 20% of the top speed). The lead is also shown without refill of the school (+0.93 [0.59, 1.26]). It is not shown if sardines weigh fish by distance, notice them from 100 px only, or, per minute, with a stomach of 23 sardines; part of it may rest on overlapping sardines. Level 2 stays; nothing is called robust. Candidate K (gain 3, mouth zone, visit economy, no penalty for shared targets) is the reference for visit worlds.
+  No code change: all arms are settings or experiment harnesses; defaults and saved settings are unchanged.
+
 - 2026-12-19: Phase 10 closed, cooperative organization (coordination D0046, D0049, D0050; task T0013; exp98).
   Outcome: eight fish that ignore each other keep more than half of their lead over one fish (+0.67 [0.27, 1.06] above half), so the lead needs no behavior between fish; without only the penalty for shared targets more than half also stays (+0.41 [0.07, 0.75], weak). Near fish do not take turns and no lasting winner was seen, so nothing supports complementary cooperation. Level 2 stays. Candidate for phase 11: the reference under the visit economy without that penalty.
   No code change: both variants are settings of existing rules; defaults and saved settings are unchanged.
