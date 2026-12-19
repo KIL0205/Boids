@@ -17,6 +17,10 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-19: Phase 9 closed, observable partner-created opportunities (coordination D0044, D0046; tasks T0011, T0012; exp96, exp97).
+  Outcome: fish that see which sardines are hurt and prefer them get +0.54 [0.13, 0.96] more than with false labels: fish use a visible weakness of prey to their own advantage (an option, not the reference). That they respond to chances made by partners in particular is not shown (+0.16 [-0.24, 0.56]; the test was not sharp). Cooperation stays at Level 2.
+  No code change: the rules exist only in experiment harnesses.
+
 - 2026-12-19: Phase 8 closed, persistent prey vulnerability (coordination D0040, D0042; tasks T0009, T0010; exp94, exp95).
   Outcome: if a failed touch slows a sardine to 80% for the visit (an assumption), fish that hurt none eat +0.75 [0.31, 1.18] more hurt sardines a minute; no total gain shown. The rule is an option, not the reference. The help through sardines a fish was not chasing rests mainly on sardines fearing all noticed fish equally (T0010); equal weights stay in the reference.
   No code change: both rules exist only in experiment harnesses.
