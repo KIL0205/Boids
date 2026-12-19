@@ -17,6 +17,10 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
+- 2026-12-19: Phase 10 closed, cooperative organization (coordination D0046, D0049, D0050; task T0013; exp98).
+  Outcome: eight fish that ignore each other keep more than half of their lead over one fish (+0.67 [0.27, 1.06] above half), so the lead needs no behavior between fish; without only the penalty for shared targets more than half also stays (+0.41 [0.07, 0.75], weak). Near fish do not take turns and no lasting winner was seen, so nothing supports complementary cooperation. Level 2 stays. Candidate for phase 11: the reference under the visit economy without that penalty.
+  No code change: both variants are settings of existing rules; defaults and saved settings are unchanged.
+
 - 2026-12-19: Phase 9 closed, observable partner-created opportunities (coordination D0044, D0046; tasks T0011, T0012; exp96, exp97).
   Outcome: fish that see which sardines are hurt and prefer them get +0.54 [0.13, 0.96] more than with false labels: fish use a visible weakness of prey to their own advantage (an option, not the reference). That they respond to chances made by partners in particular is not shown (+0.16 [-0.24, 0.56]; the test was not sharp). Cooperation stays at Level 2.
   No code change: the rules exist only in experiment harnesses.
