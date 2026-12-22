@@ -1,0 +1,14 @@
+{
+  "num_sardines": 5000,
+  "num_sailfish": 15,
+  "num_algae": 800,
+  "algae_respawn_rate": 176.0,
+  "sardine_eat_threshold": 2,
+  "sailfish_starvation_enabled": true,
+  "sailfish_reproduction_enabled": true,
+  "sailfish_max_count": 20,
+  "sailfish_energy_capacity": 140.0,
+  "sailfish_energy_per_capture": 20.0,
+  "sailfish_energy_hungry_below": 40.0,
+  "sailfish_energy_sated_above": 100.0
+}

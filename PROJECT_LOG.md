@@ -17,12 +17,17 @@ Use supporting files for detail:
 
 ## Log Maintenance (Chronological)
 
-- 2026-12-19: Phase 13 closed, final research record. The rules-based research is concluded (coordination D0056; task T0019; exp104).
+- 2026-12-19: Profile `ref` sized like `exp` and `sim`, with a fuller world (owner's request).
+  Why: `ref` stretched a 1400 × 700 px world over a window of 1400 × 700 points, so on a Retina screen everything looked twice as large and blurred. The owner wants to see it at the scale of the other profiles, with algae, about 5000 sardines and a matching number of sailfish.
+  What changed: [main.py](main.py) no longer sets pyglet's `dpi_scaling` to "stretch" for `ref`; every profile takes the live window in physical pixels, drawn 1:1 (2800 × 1400 px at start on a Retina screen, the whole screen with F). The new [config/reference_view.json](config/reference_view.json) is laid over the reference settings at start: 5000 sardines, 15 sailfish (the owner's number; first 67, one per 75 sardines as in the reference), 800 algae regrowing at 176 per second, and sardine births from algae (2 algae per birth, as in `exp`; capped at the reference's 5400). Sailfish starve and breed: the energy economy of `exp` (capacity 140, 20 per sardine, hungry below 40, full above 100), because with the visit economy of K a fish would need hours to starve; breeding keeps K's 15 sardines per offspring and is capped at 20 sailfish (the owner's number; first 72). At start `ref` prints each of these values with its validated one. [config/reference_visit.json](config/reference_visit.json) is unchanged and still holds the validated settings; defaults and `boids_overrides.json` are unchanged.
+  Effect: the app shows the hunting and escape rules of K, not its validated world. In a four-minute check with 67 sailfish and a cap of 72 the sardines stayed near 5400 and the sailfish at their cap, with about 10 births and 10 deaths by starvation a minute; most fish are full at any moment and cruise slowly until they are hungry again. 17 to 19 ms per step without drawing (`exp`: 15.5). Tests: 551 of 551; `test_start_of_each_profile` now expects the live window and the view file for `ref`.
+
+- 2026-12-19: Phase 13 closed, final research record. The rules-based research is concluded.
   Outcome B, "response to chances made by partners", and Level 2, help through the prey. Eight fish get more sardines per fish than one if sardines notice a fast fish from 140 px, fear near and far fish alike, and a stomach holds 41 sardines. The lead is not shown if sardines fear the nearer fish more, if they notice fish only from 100 px, or, per minute of visit, if a stomach holds 23 sardines; part of it may rest on overlapping sardines. Fish also gain by using wounds that partners made, if a wound costs a sardine 20% of its top speed for the rest of the visit and can be seen. No fish responds to a partner itself.
   No code change: section 3 now says that the program defaults plus the 29 research settings do not give K, and where the final report is. Defaults and saved settings are unchanged.
-  Report: `2026-12-19-rules-sailfish-final-report.md` in the project memory (all conditions and limits in its sections 12 and 14). Evidence: `experiments/exp104_final_report/` for the report, exp99 to exp102 for the validation; these folders are ignored by Git.
+  Report: `2026-12-19-rules-sailfish-final-report.md` in the project memory (all conditions and limits in its sections 12 and 14). Evidence: `experiments/exp104_final_report/` for the report, `experiments/exp99_validation_pilot/` to `experiments/exp102_no_refill_and_replays/` for the validation; these folders are ignored by Git.
 
-- 2026-12-19: Phase 12 closed, software consolidation (coordination D0055; task T0018; exp103).
+- 2026-12-19: Phase 12 closed, software consolidation.
   Why: the research had left settings that the program still called "under test", and its final reference could not be started in the app.
   What changed:
 
@@ -32,29 +37,29 @@ Use supporting files for detail:
   4. **Tests** — [tests/tests.py](tests/tests.py) `TestMainConfigSwitch`: five new tests for the reference file, its protection, the start of each profile without a window, saving and loading every profile, and equal checks in files and code.
 
   Not changed: every default, every rule, the settings of `exp` and `sim`, and how they start, load and save. No setting and no code path was removed.
-  Verified: 551/551 tests. Syntax trees of `sim/`, `rendering/`, `utils/` and `config/config.py` equal those of `3fd1657` without docstrings; a run of the saved settings (1,200 steps) ends in the same state in all 171 arrays; one world of the validation repeats exactly. The window of `ref` was not opened, so its appearance is unseen.
+  Verified: 551/551 tests. Syntax trees of `sim/`, `rendering/`, `utils/` and `config/config.py` equal those of `03876b9` without docstrings; a run of the saved settings (1,200 steps) ends in the same state in all 171 arrays; one world of the validation repeats exactly. The window of `ref` was not opened, so its appearance is unseen.
 
-- 2026-12-19: Phase 11 closed, integrated scientific validation (coordination D0051 to D0054; tasks T0014 to T0017; exp99 to exp102).
+- 2026-12-19: Phase 11 closed, integrated scientific validation.
   Outcome B, "response to chances made by partners", on 60 sealed seeds evaluated once: eight fish get +0.78 [0.48, 1.09] sardines per fish-minute more than one, the sardines' fear of partners helps, and fish gain from the wounds partners have made (+0.60 [0.43, 0.78] over false information, if a wound costs 20% of the top speed). The lead is also shown without refill of the school (+0.93 [0.59, 1.26]). It is not shown if sardines weigh fish by distance, notice them from 100 px only, or, per minute, with a stomach of 23 sardines; part of it may rest on overlapping sardines. Level 2 stays; nothing is called robust. Candidate K (gain 3, mouth zone, visit economy, no penalty for shared targets) is the reference for visit worlds.
   No code change: all arms are settings or experiment harnesses; defaults and saved settings are unchanged.
 
-- 2026-12-19: Phase 10 closed, cooperative organization (coordination D0046, D0049, D0050; task T0013; exp98).
+- 2026-12-19: Phase 10 closed, cooperative organization.
   Outcome: eight fish that ignore each other keep more than half of their lead over one fish (+0.67 [0.27, 1.06] above half), so the lead needs no behavior between fish; without only the penalty for shared targets more than half also stays (+0.41 [0.07, 0.75], weak). Near fish do not take turns and no lasting winner was seen, so nothing supports complementary cooperation. Level 2 stays. Candidate for phase 11: the reference under the visit economy without that penalty.
   No code change: both variants are settings of existing rules; defaults and saved settings are unchanged.
 
-- 2026-12-19: Phase 9 closed, observable partner-created opportunities (coordination D0044, D0046; tasks T0011, T0012; exp96, exp97).
+- 2026-12-19: Phase 9 closed, observable partner-created opportunities.
   Outcome: fish that see which sardines are hurt and prefer them get +0.54 [0.13, 0.96] more than with false labels: fish use a visible weakness of prey to their own advantage (an option, not the reference). That they respond to chances made by partners in particular is not shown (+0.16 [-0.24, 0.56]; the test was not sharp). Cooperation stays at Level 2.
   No code change: the rules exist only in experiment harnesses.
 
-- 2026-12-19: Phase 8 closed, persistent prey vulnerability (coordination D0040, D0042; tasks T0009, T0010; exp94, exp95).
-  Outcome: if a failed touch slows a sardine to 80% for the visit (an assumption), fish that hurt none eat +0.75 [0.31, 1.18] more hurt sardines a minute; no total gain shown. The rule is an option, not the reference. The help through sardines a fish was not chasing rests mainly on sardines fearing all noticed fish equally (T0010); equal weights stay in the reference.
+- 2026-12-19: Phase 8 closed, persistent prey vulnerability.
+  Outcome: if a failed touch slows a sardine to 80% for the visit (an assumption), fish that hurt none eat +0.75 [0.31, 1.18] more hurt sardines a minute; no total gain shown. The rule is an option, not the reference. The help through sardines a fish was not chasing rests mainly on sardines fearing all noticed fish equally; equal weights stay in the reference.
   No code change: both rules exist only in experiment harnesses.
 
-- 2026-12-18: Phase 7 closed, energy and satiation calibration (coordination D0031, D0036, D0038; tasks T0006 to T0008; exp92, exp93).
-  Outcome: the visit economy V (`experiments/exp92_visit_economy/visit7.json`) is the energy economy of short-visit research worlds, with pursuit gain 3 and the mouth zone. Under V eight fish get +1.04 [0.30, 1.79] sardines per fish-minute more than one and pay less per sardine. Level 2 help, from sardines fleeing partners, was shown again under it (T0008).
+- 2026-12-18: Phase 7 closed, energy and satiation calibration.
+  Outcome: the visit economy V (`experiments/exp92_visit_economy/visit7.json`) is the energy economy of short-visit research worlds, with pursuit gain 3 and the mouth zone. Under V eight fish get +1.04 [0.30, 1.79] sardines per fish-minute more than one and pay less per sardine. Level 2 help, from sardines fleeing partners, was shown again under it.
   No code change: V is a research configuration file; defaults and saved settings are unchanged.
 
-- 2026-12-18: Optional mouth zone of hunting sailfish (uncommitted; coordination task T0005, experiment exp91).
+- 2026-12-18: Optional mouth zone of hunting sailfish (uncommitted).
   Why: a sardine that a sailfish touched was always eaten. With the mouth zone a touch can fail. Off by default, so default behavior is unchanged.
   What changed:
 
@@ -66,12 +71,12 @@ Use supporting files for detail:
 
   Not changed: who may eat and when, handling time, ownership, energy, steering, target choice, bursts, and sardines. The sailfish is not told that its mouth is smaller. A touch that fails harms nobody, costs nothing and is not counted.
   Not a model of a strike. The 18 and 6 px are assumptions, not measured on sailfish.
-  Verified: 546/546 tests; 17 of 17 planted faults found. Four worlds of 150 s replayed identically, sardines included: at 0 one world from before the change, at 18 and 6 three worlds that an experiment program had made with the same rule (exp90). The menu rows were tested but not checked in the real window.
+  Verified: 546/546 tests; 17 of 17 planted faults found. Four worlds of 150 s replayed identically, sardines included: at 0 one world from before the change, at 18 and 6 three worlds that an experiment program had made with the same rule. The menu rows were tested but not checked in the real window.
 
 - 2026-12-18: Settings profiles on the command line (uncommitted; owner request).
   `python main.py --config exp` (default) loads and saves `boids_overrides.json`, aligned on 2026-12-17 with the research reference A8K1F for every experimentally derived value; `--config sim` loads and saves `boids_overrides_backup_2026-12-17.json`, the everyday settings before that alignment. Saving in one profile never changes the other. A missing sim file stops the start; a missing exp file means the code defaults, as before. The window title shows the profile. [main.py](main.py) (`CONFIG_FILES`, `parse_args()`, `select_config()`); tests `TestMainConfigSwitch` (4). Verified: 531/531 tests. Both files are git-ignored.
 
-- 2026-12-17: Optional egg-shaped fear zone for sardines, with an optional trail (uncommitted; owner request, not a coordination task).
+- 2026-12-17: Optional egg-shaped fear zone for sardines, with an optional trail (uncommitted; owner request).
   Why: the zone in which sardines notice a sailfish was a plain circle. The owner asked for a shape that follows the fish: a sardine in front more scared than one at the side, a smaller zone mainly at the sides, and, optionally, a tail that narrows along the fish's recent path. Off by default, so default behavior is unchanged.
   What changed:
 
@@ -82,9 +87,9 @@ Use supporting files for detail:
   5. **Tests** — [tests/tests.py](tests/tests.py): `TestSardineFearTrail` (14 tests), including the three versions against dense sampling of the zone with and without the trail.
 
   The values are exploratory, not measured on sardines. Effects on hunting and survival were not measured.
-  Verified: 527/527 tests (GPU included). At the default, step by step identical to commit 862dc2e in five cases (sardine by sardine, batch, GPU; 0, 1 and 8 sailfish; 240 steps). On the saved settings (about 5,100 sardines, 12 sailfish, GPU) the step costs the same with the egg, with or without the trail. A fish at 80 px/s was noticed 112 px ahead and 70 px beside; behind 70 px without the trail, 93 px with it. Not yet looked at in the real window.
+  Verified: 527/527 tests (GPU included). At the default, step by step identical to commit cefe737 in five cases (sardine by sardine, batch, GPU; 0, 1 and 8 sailfish; 240 steps). On the saved settings (about 5,100 sardines, 12 sailfish, GPU) the step costs the same with the egg, with or without the trail. A fish at 80 px/s was noticed 112 px ahead and 70 px beside; behind 70 px without the trail, 93 px with it. Not yet looked at in the real window.
 
-- 2026-12-17: Optional side hold of fleeing sardines (under review; coordination task T0001, experiment exp87).
+- 2026-12-17: Optional side hold of fleeing sardines (under review).
   Why: with the escape angle, a sardine almost straight ahead of a sailfish changed its escape side whenever the fish's course swung across it, about twice a second at gain 3. The question was whether gain 3 keeps its advantage when the sardine holds its side instead. Off by default, so default behavior is unchanged.
   What changed:
 
@@ -97,7 +102,7 @@ Use supporting files for detail:
   Not changed: the escape angle, the wake test, when a sailfish is noticed, flight strength, speed, schooling, eating, sailfish. Without an escape angle the setting does nothing.
   The 12 degrees come from model geometry, not from sardines.
   Known effects at 12 (32 worlds of 150 s, one or eight sailfish, gain 1 and 3, seeds 1771-1774): the commanded escape side no longer switches at gain 3 with one fish and switches 87% less often with eight. Gain 3 keeps more than half of its lead in chosen catches per hungry minute (one fish 15.5 → 21.0; eight fish 11.8 → 16.8). But sardines become easier to catch at both gains: they often turn across the fish's track (9-12% of eligible steps at gain 1, 52-67% at gain 3, none at 0), survival within 60 px falls (gain 3: 74 → 44% with one fish, 80 → 69% with eight), and the outward speed of a sardine chased from behind turns negative at gain 3. So 12 is an experimental value under review, not a default.
-  Verified: 513/513 tests. At 0, step by step identical to commit fcffb8e in 9 cases (CPU, batch, GPU; 0, 1 and 8 sailfish); two exp84 worlds replayed identically; fixed scenes passed; an independent second analysis agreed on all 328 values. The menu row was tested but not checked in the real window.
+  Verified: 513/513 tests. At 0, step by step identical to commit f4dfdf3 in 9 cases (CPU, batch, GPU; 0, 1 and 8 sailfish); two worlds of the turn-gain experiment replayed identically; fixed scenes passed; an independent second analysis agreed on all 328 values. The menu row was tested but not checked in the real window.
 
 - 2026-12-17: Optional faster course correction of hunting sailfish.
   Why: a sailfish corrected small course errors with only part of its strength and was rarely lined up when its target came close. Off by default, so default behavior is unchanged.
@@ -115,7 +120,7 @@ Use supporting files for detail:
   Warning limits set before the worlds and exceeded: only 72% (one) and 80% (eight) of encounters within 60 px are survived (at least 85% wanted; 98% and 95% without the change); 33% of hungry catches with eight fish overtake the sardine from behind without a burst (at most 25% wanted; 27% without the change); hunting fish are 10.5% (one) and 10.3% (eight) slower (at most 10% wanted). So 3 is an experimental option, not a default or reference value.
   Behind a fleeing sardine the fish swims straight at it. The sardine's escape side then changes about twice a second, at offsets below 2 px, and the fish follows with small swings that do not grow. Recalculated with sardines that keep their side, the fish catches more, not less.
   One fixed scene missed its written expectation by one step: where fish and sardine can just meet, 3 catches after 0.600 instead of 0.583 s, because the fish brakes a little while it turns. It was expected to be at least as fast.
-  Verified: 499/499 tests. At 1, step by step identical to commit 2cdfdec in 6 cases (CPU and GPU); 32 of 32 planted faults found; row checked in the real window.
+  Verified: 499/499 tests. At 1, step by step identical to commit 8982734 in 6 cases (CPU and GPU); 32 of 32 planted faults found; row checked in the real window.
 
 - 2026-12-17: Optional capture only in front of the sailfish.
   Why: a sailfish ate any sardine within `sailfish_eat_radius`, also beside and behind it. That undid much of a sideways dodge. Off by default, so default behavior is unchanged.
@@ -129,7 +134,7 @@ Use supporting files for detail:
 
   Not changed: who may eat and when, handling time, ownership, energy, steering, target choice, bursts, and sardines. A sailfish still aims as if 25 px in any direction were enough.
   Not a model of a strike: no duration, chance, injury, or extra cost. The 12 px are an assumption.
-  Verified: 37 of 37 planted faults found; at 0, step by step identical to commit d52216c in 6 cases (CPU and GPU). One look per step misses about 4% of the passes through the region, all at its edge.
+  Verified: 37 of 37 planted faults found; at 0, step by step identical to commit 4371e70 in 6 cases (CPU and GPU). One look per step misses about 4% of the passes through the region, all at its edge.
   Known effects at 12 px (16 worlds of 150 s, one or eight sailfish): about 40% of the passes within 25 px end without a catch, catches per hungry minute fall by about a third (eight) to more than half (one), and the energy cost that cannot be paid rises to 26% (eight) and 77% (one).
   One technical check raised a flag: in one of the 16 worlds a sardine's velocity was 0.41 px/s off the recalculated flight (limit 0.12). Harmless and not caused by this change: while turning, the sardine was slower than its minimum speed, and lifting it to 50 px/s enlarged the normal random part of its steering eightfold. The limit of the check was too strict for this case.
 
@@ -146,7 +151,7 @@ Use supporting files for detail:
   Not changed: when a sailfish is noticed, strength of flight, speed, acceleration, schooling, eating, sailfish, and the mouse predator.
   Not a calibrated model: the angle comes from the model of Bartashevich et al. 2024 for sardines and marlin, which differs from this one.
   Known effects (32 test worlds of 150 s, threat rule `"speed"`, 0 against 30 degrees): a chased sardine is eaten in 1-6% instead of 34-48% of cases, and catches from behind at ordinary speed become 87-100% rarer. Sailfish with their own energy reserves can no longer pay all their costs: 49-64% unpaid for a lone fish, 9-29% for eight. Changing the target still pays off. Eight fish that change targets eat more sardines in total, because they are hungry much longer. Schools split and swim back past the fish, but rarely close again behind it. Any contact within `sailfish_eat_radius` still counts as a catch.
-  Verified: 459/459 tests. At 0, step by step identical to commit 3272605 in 7 cases (CPU and GPU); 41 of 41 planted faults found; row checked in the real window.
+  Verified: 459/459 tests. At 0, step by step identical to commit 94758f9 in 7 cases (CPU and GPU); 41 of 41 planted faults found; row checked in the real window.
 
 - 2026-12-17: Optional change of target during a pursuit (rules-based sailfish).
   Why: a sailfish followed its target until it was caught, lost, or 4 s had passed, even if another sardine swam right in front of it.
@@ -161,7 +166,7 @@ Use supporting files for detail:
 
   Not changed: the reach time, the choice of a new target, bursts, swimming, energy, sardines. Off by default.
   Known effects (100 test worlds of 150 s, threat rule `"speed"`): with a gain of 1.0 s one always hungry fish catches about twice as much for nearly the same effort; a lock time of 2 s instead has no effect. Eight fish spend about 12% less energy each. Over seven minutes with their own energy reserves (48 worlds), a lone fish spends about 34% less energy and each of eight fish about 18% less. Whether a lone fish can live on it reliably is unresolved: 11 of 12 could pay all their costs. About 80% of the extra catches are fleeing sardines overtaken from behind at ordinary speed, so the gain depends on the sardines' escape, which is not calibrated.
-  Verified: 437/437 tests. Switched off, step by step identical to commit dce3b55 in 7 cases (CPU and GPU); 33 of 33 planted faults found; row checked in the real window.
+  Verified: 437/437 tests. Switched off, step by step identical to commit cd651a8 in 7 cases (CPU and GPU); 33 of 33 planted faults found; row checked in the real window.
 
 - 2026-12-16: Optional rules for when a sardine notices a sailfish.
   Why: a sardine fled every sailfish within 140 px at full strength, however slow it was and wherever it was going. Two alternatives can now be tested against that rule. The old rule stays the default, so default behavior is unchanged.
@@ -175,7 +180,7 @@ Use supporting files for detail:
 
   Not changed: sailfish, energy, schooling, the sardines' speed and acceleration, and the mouse predator.
   Known effects (49 test worlds of 150 s; 3 more, seed 1682, were planned but did not fit the time budget and are left out of every comparison): with `"approach"` a lone hunter catches about 60% less than with `"distance"`, with `"speed"` about as much. With `"approach"` and `radius_flee_near = 0`, slow sated fish eat by accident; keep the minimum. The numbers in the rules are exploratory, not measured on sardines.
-  Verified: 418/418 tests. With `"distance"`, step by step identical to commit 526e109 in 4 cases (CPU and GPU); 31 of 31 planted faults found; row checked in the real window.
+  Verified: 418/418 tests. With `"distance"`, step by step identical to commit f2fc4f8 in 4 cases (CPU and GPU); 31 of 31 planted faults found; row checked in the real window.
 
 - 2026-12-16: Swimming with momentum (rules-based sailfish).
   Why: every speed limit cut the speed within one step. After a catch or at the end of a burst a fish lost up to 300 px/s at once. Behavior should decide which speed a fish wants, physics which speed it has. Off by default, so default behavior is unchanged.
@@ -203,7 +208,7 @@ Use supporting files for detail:
 
   Changed default behavior: (a) by default sailfish starved 14 s after the last capture; now they starve when the reserve is empty. Without food that takes a new fish about 17 s at cruise speed and a full one 35 s, longer when slow, shorter when bursting. (b) With baitballs on, the choice between a single sardine and a baitball uses the reserve. Everything else is unchanged.
   Not changed: births still count captures and cost no energy; a newborn starts with the normal reserve.
-  Verified: 383/383 tests (391 before: 27 tests of the timer and its settings removed, 19 tests of the reserve rules added). Step by step identical to commit 1458dfa in 10 cases without starvation or baitball choice (CPU and GPU), 4 of them repeated after the last change; 24 of 24 planted faults found; menu and HUD checked in the real window.
+  Verified: 383/383 tests (391 before: 27 tests of the timer and its settings removed, 19 tests of the reserve rules added). Step by step identical to commit 1901754 in 10 cases without starvation or baitball choice (CPU and GPU), 4 of them repeated after the last change; 24 of 24 planted faults found; menu and HUD checked in the real window.
 
 - 2026-12-16: Optional preference for sardines within quick reach (rules-based sailfish).
   Why: in recorded hunts a sailfish often chose a sardine it could reach only after a long turn, although another lay within about a second. The target score ignores the fish's own speed and heading. Off by default, so default behavior is unchanged.
@@ -215,7 +220,7 @@ Use supporting files for detail:
   4. **Tests** — [tests/tests.py](tests/tests.py): `TestSailfishQuickReach` (18 tests).
 
   Known limits: the estimate ignores the speed cap, and a pursuing fish steers with up to twice `sailfish_max_force` (`weight_target_pursuit`). It ranks sardines; it does not forecast times.
-  Verification: full suite `python -m unittest tests.tests` → **391/391 pass**. With the weight at 0, per-step state hashes match commit `153dffe` in 13 cases on the CPU and GPU prey-force paths.
+  Verification: full suite `python -m unittest tests.tests` → **391/391 pass**. With the weight at 0, per-step state hashes match commit `542d91e` in 13 cases on the CPU and GPU prey-force paths.
 
 - 2026-12-16: Energy reserve of each sailfish (rules-based sailfish).
   Why: a sailfish gained nothing from saving energy and never had enough. With a reserve, what it spends decides how soon it must hunt again. Off by default, so default behavior is unchanged.
@@ -229,7 +234,7 @@ Use supporting files for detail:
   6. **Tests** — [tests/tests.py](tests/tests.py): `TestSailfishEnergy` (27 tests).
 
   Known conflict (resolved by the entry "The energy reserve replaces the hunger timer" above): starvation counts seconds since the last capture, not energy. A sated fish that rests longer than `sailfish_starvation_time` can starve with a full reserve.
-  Verification: full suite `python -m unittest tests.tests` → **373/373 pass**. With the mechanism off, and with tracking on but no speed limit, per-step state hashes match commit `c0f1371` in 13 cases on the CPU and GPU prey-force paths.
+  Verification: full suite `python -m unittest tests.tests` → **373/373 pass**. With the mechanism off, and with tracking on but no speed limit, per-step state hashes match commit `403fcae` in 13 cases on the CPU and GPU prey-force paths.
 
 - 2026-12-15: Slower swimming while handling a capture (rules-based sailfish).
   Why: while a sailfish handles a capture it cannot eat, but it kept hunting at full speed and spent much of its energy on chases that could not feed it. The setting is off by default, so default behavior is unchanged.
@@ -241,7 +246,7 @@ Use supporting files for detail:
   4. **Menu** — [config/config_menu.py](config/config_menu.py): row "Handling speed" below "Capture handling" in ECOLOGY (0.10–1.00, step 0.01, Shift 0.10). With cruise 250 and minimum 80 px/s, values below 0.32 all give 80 px/s.
   5. **Tests** — [tests/tests.py](tests/tests.py): `TestSailfishHandlingSpeed` (14 tests).
 
-  Verification: full suite `python -m unittest tests.tests` → **346/346 pass**. With the setting at 1.0, or without a handling time, per-step state hashes match commit `7b1eeff` in 11 cases on the CPU and GPU prey-force paths.
+  Verification: full suite `python -m unittest tests.tests` → **346/346 pass**. With the setting at 1.0, or without a handling time, per-step state hashes match commit `b03eb07` in 11 cases on the CPU and GPU prey-force paths.
 
 - 2026-12-15: Capture handling time and unique capture ownership (rules-based sailfish).
   Why: a sailfish could capture one sardine in every simulation step, and two sailfish could both be credited with the same sardine. Both settings are off by default, so default behavior is unchanged.
@@ -846,14 +851,14 @@ Rendering:
 
 ### The research reference (candidate K)
 
-`python main.py --config ref` starts the final reference of the rules-based research, eight sailfish and 600 sardines in a world of 1400 × 700 px ([config/reference_visit.json](config/reference_visit.json), read only). It is the basis of the experiments on visits of 150 s, as close as the app can show it, and not a calibrated model: no value below is measured on sailfish or sardines. The defaults of the program and the saved settings (`exp`) are different on purpose.
+`python main.py --config ref` starts the final reference of the rules-based research, eight sailfish and 600 sardines ([config/reference_visit.json](config/reference_visit.json), read only). It was validated in a world of 1400 × 700 px; since 2026-12-19 the app sizes the window of `ref` like the other profiles and lays [config/reference_view.json](config/reference_view.json) over it (owner's request): 5000 sardines, 15 sailfish (at most 20), 800 algae, sardine births from algae, and sailfish that starve and breed with the energy economy of `exp`. It is the basis of the experiments on visits of 150 s and not a calibrated model: no value below is measured on sailfish or sardines. The defaults of the program and the saved settings (`exp`) are different on purpose.
 
 What differs from the research worlds:
-- Every fish starts half full, not at 0 to 40%. In one run the first two fish were full after 140 s. A full fish swims at its lowest speed and practically never gets hungry again.
-- Eaten sardines are not replaced, as in one variation of the final validation. Numbers do not grow either: births, starvation and algae are off.
+- Every fish starts half full, not at 0 to 40%. With the visit economy a full fish swims at its lowest speed and practically never gets hungry again; since 2026-12-19 the app's view file uses the economy of `exp` instead, in which a fish is soon hungry again, can starve and breeds.
+- Eaten sardines are not replaced, as in one variation of the final validation. Since 2026-12-19 the app's view file turns on algae and sardine births from algae instead, so the school stays near its cap; starvation stays off.
 - The rules for wounds, for fear weighted by distance, and for fish that ignore each other exist only in the experiment programs. So the results of the validation cannot be repeated with the app.
 - The app always starts from the same places, follows real time (steps of at most 1/20 s instead of exactly 1/60 s), and does not end after 150 s.
-- A resized or full-screen window is another world, with another density.
+- The world is the live window (since 2026-12-19 also for `ref`), and its numbers come from the view file; a resized or full-screen window is another world, with another density.
 
 State of every setting that the research added or changed ("reference": the value in K is in the final reference):
 

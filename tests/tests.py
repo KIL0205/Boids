@@ -10922,8 +10922,9 @@ class TestMainConfigSwitch(unittest.TestCase):
         self.assertEqual(self.io.REFERENCE_FILE.read_bytes(), before)
 
     def test_start_of_each_profile(self):
-        """main() gives the simulation all settings of ref in a world of 1400 x 700, also on
-        a screen with two physical pixels per point; exp keeps the size of the window.
+        """main() gives the simulation all settings of ref with the numbers of its view
+        file laid over them; every profile, ref included, takes the size of the live window
+        in physical pixels (owner's choice, 2026-12-19), and ref names what was validated.
 
         No window opens: the window, the drawing and the event loop are replaced.
         """
@@ -10948,7 +10949,7 @@ class TestMainConfigSwitch(unittest.TestCase):
         self.addCleanup(setattr, pyglet.options, "dpi_scaling", pyglet.options.dpi_scaling)
 
         def started(profile):
-            """The settings with which main() builds the simulation."""
+            """The settings with which main() builds the simulation, and what it said."""
             pyglet.options.dpi_scaling = "platform"
             with unittest.mock.patch("pyglet.window.Window", Window), \
                     unittest.mock.patch("pyglet.app.run"), \
@@ -10961,14 +10962,34 @@ class TestMainConfigSwitch(unittest.TestCase):
                 main.main(["--config", profile])
             self.assertNotIn("Warning", said.getvalue())
             (config,), _ = fakes["Simulation"].call_args
-            return config
+            return config, said.getvalue()
 
-        self.assertEqual(dataclasses.asdict(started("ref")), self._reference())
+        # The layer over ref holds only numbers, food and the life cycle (algae, births,
+        # starvation, the sailfish energy economy), never a hunting or escape rule; the
+        # loader keeps every entry.
+        view = json.loads(main.REFERENCE_VIEW_FILE.read_text(encoding="utf-8"))
+        self.assertLessEqual(set(view), {
+            "num_sardines", "num_sailfish", "num_algae", "algae_respawn_rate",
+            "sardine_eat_threshold", "sailfish_starvation_enabled",
+            "sailfish_reproduction_enabled", "sailfish_max_count",
+            "sailfish_energy_capacity", "sailfish_energy_per_capture",
+            "sailfish_energy_hungry_below", "sailfish_energy_sated_above"})
+        self.assertEqual(main.reference_view(), view)
+        ref, said = started("ref")
+        self.assertEqual(pyglet.options.dpi_scaling, "platform")
+        self.assertEqual((ref.window_width, ref.window_height), (2800, 1400))
+        expected = dict(self._reference(), window_width=2800, window_height=1400, **view)
+        self.assertEqual(dataclasses.asdict(ref), expected)
+        self.assertIn(f"num_sardines {view['num_sardines']} (validated 600)", said)
+        self.assertIn(f"num_sailfish {view['num_sailfish']} (validated 8)", said)
+        self.assertIn("world 2800 x 1400 px (validated 1400 x 700)", said)
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "exp.json"
             path.write_text(json.dumps({"num_sardines": 999, "window_width": 3024}))
             with unittest.mock.patch.dict(main.CONFIG_FILES, {"exp": path}):
-                config = started("exp")
+                config, said = started("exp")
+        self.assertNotIn("validated", said)
+        self.assertEqual((config.window_width, config.window_height), (2800, 1400))
         self.assertEqual(pyglet.options.dpi_scaling, "platform")
         self.assertEqual(config, SimConfig(num_sardines=999, window_width=config.window_width,
                                            window_height=config.window_height))

@@ -47,13 +47,20 @@ _REPO = pathlib.Path(__file__).resolve().parent
 #         research but are not its reference (other threat rule and side reach, no mouth
 #         zone, a much larger world).
 #   sim — the earlier everyday settings, saved on 2026-12-17.
-#   ref — the final research reference for short visits, as close as the app can show it
-#         (PROJECT_LOG.md, section 3).  save_config() refuses to write this file.
+#   ref — the settings of the final research reference for short visits (PROJECT_LOG.md,
+#         section 3), in a window sized like the other profiles, with the numbers and
+#         life cycle of REFERENCE_VIEW_FILE.  save_config() refuses to write it.
 CONFIG_FILES: dict[str, pathlib.Path] = {
     "exp": _REPO / "boids_overrides.json",
     "sim": _REPO / "boids_overrides_backup_2026-12-17.json",
     "ref": config_io.REFERENCE_FILE,
 }
+
+# Numbers of animals and algae, food and the life cycle (sardine births from algae,
+# sailfish starvation and breeding with an energy economy that runs over minutes) that
+# the app lays over ``ref`` (owner's choice, 2026-12-19).  config/reference_visit.json
+# itself stays the validated settings.
+REFERENCE_VIEW_FILE = _REPO / "config" / "reference_view.json"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -100,9 +107,9 @@ def select_config(profile: str) -> pathlib.Path:
 def saved_window_size(path: pathlib.Path) -> tuple[int, int]:
     """Read the world size from a settings file.
 
-    ``load_overrides()`` leaves the size out on purpose, because the other profiles
-    take it from the live window.  The ``ref`` profile needs it: the number of animals
-    belongs to a world of this size.
+    ``load_overrides()`` leaves the size out on purpose, because every profile takes
+    it from the live window.  The ``ref`` profile reads it to say when its world
+    differs from the one the research reference was validated in.
 
     Args:
         path: A settings file that holds ``window_width`` and ``window_height``.
@@ -112,6 +119,23 @@ def saved_window_size(path: pathlib.Path) -> tuple[int, int]:
     """
     saved = json.loads(path.read_text(encoding="utf-8"))
     return int(saved["window_width"]), int(saved["window_height"])
+
+
+def reference_view() -> dict[str, object]:
+    """Read the numbers that the app lays over the ``ref`` settings.
+
+    The file is checked like any settings file, so a wrong entry is dropped and the
+    reference value stays.
+
+    Returns:
+        Settings from ``REFERENCE_VIEW_FILE``; empty if the file is missing.
+    """
+    saved = config_io.OVERRIDE_FILE
+    config_io.OVERRIDE_FILE = REFERENCE_VIEW_FILE
+    try:
+        return config_io.load_overrides()
+    finally:
+        config_io.OVERRIDE_FILE = saved
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -125,19 +149,14 @@ def main(argv: list[str] | None = None) -> None:
     settings_file = select_config(args.config)
     print(f"Settings: --config {args.config} ({settings_file.name})", file=sys.stderr)
 
-    if args.config == "ref":
-        # The world keeps the size in the file on every screen.  By default pyglet
-        # counts physical pixels, which would double both sides on a Retina screen and
-        # leave a quarter of the density.  "stretch" enlarges only the picture.
-        pyglet.options.dpi_scaling = "stretch"
-        W, H = saved_window_size(settings_file)
-    else:
-        # Detect screen dimensions; fall back to safe defaults if unavailable.
-        try:
-            screen = pyglet.canvas.get_display().get_default_screen()
-            W, H = screen.width, screen.height
-        except Exception:
-            W, H = 1400, 700
+    # Every profile, ref included, sizes its window the same way (owner's choice,
+    # 2026-12-19): the world is the live window in physical pixels, drawn 1:1.
+    # Detect screen dimensions; fall back to safe defaults if unavailable.
+    try:
+        screen = pyglet.canvas.get_display().get_default_screen()
+        W, H = screen.width, screen.height
+    except Exception:
+        W, H = 1400, 700
 
     # Create the window FIRST — on macOS the OS may adjust dims for the menu
     # bar / dock, so we read back window.width/height as the true client area.
@@ -148,14 +167,22 @@ def main(argv: list[str] | None = None) -> None:
         caption=f"Sardine Schooling & Sailfish Hunt [{args.config}]",
         resizable=True,
     )
-    if args.config == "ref" and (window.width, window.height) != (W, H):
-        print(f"Warning: the world is {window.width} x {window.height} px, not {W} x {H}; "
-              "this is not the research reference.", file=sys.stderr)
+    overrides = load_overrides()   # saved user prefs layered over code defaults
+    if args.config == "ref":
+        view = reference_view()
+        changed = ", ".join(f"{name} {value} (validated {overrides.get(name)})"
+                            for name, value in view.items())
+        ref_w, ref_h = saved_window_size(settings_file)
+        overrides.update(view)
+        print(f"Note: ref shows the rules of the research reference; from "
+              f"{REFERENCE_VIEW_FILE.name}: {changed or 'nothing'}; world "
+              f"{window.width} x {window.height} px (validated {ref_w} x {ref_h}).",
+              file=sys.stderr)
 
     config = SimConfig(
         window_width=window.width,
         window_height=window.height,
-        **load_overrides(),   # saved user prefs layered over code defaults
+        **overrides,
     )
 
     # Prevent the host from sleeping while the simulation window is open.
