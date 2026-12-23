@@ -10804,11 +10804,11 @@ class TestMainConfigSwitch(unittest.TestCase):
         self.addCleanup(setattr, config_io, "OVERRIDE_FILE", self.saved_path)
 
     def test_arguments(self):
-        """exp by default; exp, sim and ref accepted; anything else refused."""
+        """sim by default; exp, sim and ref accepted; anything else refused."""
         import contextlib
         import io
         import main
-        self.assertEqual(main.parse_args([]).config, "exp")
+        self.assertEqual(main.parse_args([]).config, "sim")
         self.assertEqual(main.parse_args(["--config", "sim"]).config, "sim")
         self.assertEqual(main.parse_args(["--config", "exp"]).config, "exp")
         self.assertEqual(main.parse_args(["--config", "ref"]).config, "ref")
@@ -10818,10 +10818,14 @@ class TestMainConfigSwitch(unittest.TestCase):
                 main.parse_args(bad)
 
     def test_profiles_point_at_their_files(self):
-        """The profiles name the owner's file, its backup and the research reference."""
+        """The profiles name the owner's file, its backup and the research reference;
+        the starter of sim lies in config/, outside the git-ignored names."""
+        import fnmatch
         import main
         self.assertEqual(main.CONFIG_FILES["exp"].name, "boids_overrides.json")
         self.assertEqual(main.CONFIG_FILES["sim"].name, "boids_overrides_backup_2026-12-17.json")
+        self.assertEqual(main.SIM_STARTER_FILE, self.io.REFERENCE_FILE.parent / "sim_settings.json")
+        self.assertFalse(fnmatch.fnmatch(main.SIM_STARTER_FILE.name, "*_overrides*.json"))
         self.assertEqual(main.CONFIG_FILES["exp"], self.saved_path)
         self.assertEqual(main.CONFIG_FILES["ref"], self.io.REFERENCE_FILE)
         self.assertEqual(self.io.REFERENCE_FILE.name, "reference_visit.json")
@@ -10849,18 +10853,63 @@ class TestMainConfigSwitch(unittest.TestCase):
                                  {"sardine_threat_rule": "speed"})
 
     def test_missing_files(self):
-        """A missing sim or ref file stops the start; a missing exp file means the defaults."""
+        """A missing ref file, or a missing sim file without its starter, stops the start;
+        a missing exp file means the defaults."""
         import pathlib
         import tempfile
         import main
         with tempfile.TemporaryDirectory() as tmp:
             gone = {name: pathlib.Path(tmp) / f"{name}.json" for name in ("exp", "sim", "ref")}
-            with unittest.mock.patch.dict(main.CONFIG_FILES, gone):
+            with unittest.mock.patch.dict(main.CONFIG_FILES, gone), \
+                    unittest.mock.patch.object(main, "SIM_STARTER_FILE",
+                                               pathlib.Path(tmp) / "starter.json"):
                 for profile in ("sim", "ref"):
                     with self.subTest(profile=profile), self.assertRaises(SystemExit):
                         main.select_config(profile)
                 main.select_config("exp")
                 self.assertEqual(self.io.load_overrides(), {})
+            self.assertEqual(sorted(p.name for p in pathlib.Path(tmp).iterdir()), [])
+
+    def test_sim_starts_from_its_starter(self):
+        """Without a sim file the first start copies the tracked starter there, byte for
+        byte, and says so; then saving writes only that copy.  An existing file is kept."""
+        import contextlib
+        import io
+        import json
+        import pathlib
+        import tempfile
+        import main
+        starter = main.SIM_STARTER_FILE.read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            sim = pathlib.Path(tmp) / "sim.json"
+            with unittest.mock.patch.dict(main.CONFIG_FILES, {"sim": sim}):
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertEqual(main.select_config("sim"), sim)
+                self.assertEqual(sim.read_bytes(), starter)
+                self.assertIn(f"created sim.json from {main.SIM_STARTER_FILE.name}",
+                              said.getvalue())
+                self.assertEqual(sorted(p.name for p in pathlib.Path(tmp).iterdir()),
+                                 ["sim.json"])
+                self.io.save_config(SimConfig(num_sardines=999))
+                self.assertEqual(main.SIM_STARTER_FILE.read_bytes(), starter)
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    main.select_config("sim")
+                self.assertEqual(said.getvalue(), "")
+                self.assertEqual(json.loads(sim.read_text())["num_sardines"], 999)
+
+    def test_sim_starter_loads_whole(self):
+        """The loader keeps every setting of the starter (the window size is taken from
+        the live window), and the starter is not the research reference.  A setting it
+        does not name takes its default, so new settings need not be added to it."""
+        import json
+        import main
+        raw = json.loads(main.SIM_STARTER_FILE.read_text(encoding="utf-8"))
+        self.assertLessEqual(set(raw), {f.name for f in dataclasses.fields(SimConfig)})
+        self.io.OVERRIDE_FILE = main.SIM_STARTER_FILE
+        loaded = self.io.load_overrides()
+        self.assertEqual(set(loaded), set(raw) - {"window_width", "window_height"})
+        SimConfig(**loaded)
+        self.assertNotEqual(raw, json.loads(self.io.REFERENCE_FILE.read_text(encoding="utf-8")))
 
     # ── The research reference ────────────────────────────────────────
 
@@ -10925,6 +10974,7 @@ class TestMainConfigSwitch(unittest.TestCase):
         """main() gives the simulation all settings of ref with the numbers of its view
         file laid over them; every profile, ref included, takes the size of the live window
         in physical pixels (owner's choice, 2026-12-19), and ref names what was validated.
+        Without --config it starts sim, from the starter where sim has no file yet.
 
         No window opens: the window, the drawing and the event loop are replaced.
         """
@@ -10959,7 +11009,7 @@ class TestMainConfigSwitch(unittest.TestCase):
                         sleep_prevention=unittest.mock.DEFAULT,
                         Simulation=unittest.mock.DEFAULT) as fakes, \
                     contextlib.redirect_stderr(io.StringIO()) as said:
-                main.main(["--config", profile])
+                main.main(["--config", profile] if profile else [])
             self.assertNotIn("Warning", said.getvalue())
             (config,), _ = fakes["Simulation"].call_args
             return config, said.getvalue()
@@ -10994,6 +11044,16 @@ class TestMainConfigSwitch(unittest.TestCase):
         self.assertEqual(config, SimConfig(num_sardines=999, window_width=config.window_width,
                                            window_height=config.window_height))
         self.assertNotEqual(config.window_width, 3024)
+        self.io.OVERRIDE_FILE = main.SIM_STARTER_FILE
+        starter = self.io.load_overrides()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "sim.json"
+            with unittest.mock.patch.dict(main.CONFIG_FILES, {"sim": path}):
+                config, said = started(None)
+            self.assertTrue(path.exists())
+        self.assertIn("Settings: --config sim (sim.json)", said)
+        self.assertIn("created sim.json from sim_settings.json", said)
+        self.assertEqual(config, SimConfig(window_width=2800, window_height=1400, **starter))
 
     # ── Every settings file ───────────────────────────────────────────
 

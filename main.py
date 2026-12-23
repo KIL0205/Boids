@@ -4,14 +4,15 @@ main.py
 Entry point for the sardine/sailfish boid simulation.
 
 Run with:
-    python main.py                 # same as --config exp
+    python main.py                 # same as --config sim
+    python main.py --config sim    # the everyday settings
     python main.py --config exp    # the owner's own saved settings
-    python main.py --config sim    # the earlier everyday settings (backup of 2026-12-17)
     python main.py --config ref    # the final research reference, cannot be saved
 
 ``--config`` picks the settings file that is loaded at start and written by the
 menu's "Save to file", so saving under one profile never changes the other.  The
-file of ``ref`` is never written: saving shows an error there.
+file of ``ref`` is never written: saving shows an error there.  On a computer
+without a ``sim`` file yet, the first start copies config/sim_settings.json there.
 
 Wires together Config → Simulation → Renderer and hands control to
 the pyglet event loop.  All simulation logic lives in simulation.py;
@@ -26,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import shutil
 import sys
 import time
 
@@ -46,7 +48,9 @@ _REPO = pathlib.Path(__file__).resolve().parent
 #   exp — boids_overrides.json: the owner's own settings.  They use many values from the
 #         research but are not its reference (other threat rule and side reach, no mouth
 #         zone, a much larger world).
-#   sim — the earlier everyday settings, saved on 2026-12-17.
+#   sim — the everyday settings (the default; owner's choice, 2026-12-23), saved on
+#         2026-12-17.  Git-ignored like exp; a computer without it starts from
+#         SIM_STARTER_FILE.
 #   ref — the settings of the final research reference for short visits (PROJECT_LOG.md,
 #         section 3), in a window sized like the other profiles, with the numbers and
 #         life cycle of REFERENCE_VIEW_FILE.  save_config() refuses to write it.
@@ -55,6 +59,10 @@ CONFIG_FILES: dict[str, pathlib.Path] = {
     "sim": _REPO / "boids_overrides_backup_2026-12-17.json",
     "ref": config_io.REFERENCE_FILE,
 }
+
+# Tracked copy of the sim settings as saved on 2026-12-17.  The first start of ``sim``
+# on a computer without its own file copies it there; the app never writes it.
+SIM_STARTER_FILE = _REPO / "config" / "sim_settings.json"
 
 # Numbers of animals and algae, food and the life cycle (sardine births from algae,
 # sailfish starvation and breeding with an energy economy that runs over minutes) that
@@ -76,9 +84,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Sardine schooling and sailfish hunt simulation.")
     parser.add_argument(
-        "--config", choices=tuple(CONFIG_FILES), default="exp",
-        help="settings profile: exp = your own saved settings (default), "
-             "sim = the earlier everyday settings, "
+        "--config", choices=tuple(CONFIG_FILES), default="sim",
+        help="settings profile: sim = the everyday settings (default), "
+             "exp = your own saved settings, "
              "ref = the final research reference (cannot be saved)")
     return parser.parse_args(argv)
 
@@ -92,12 +100,20 @@ def select_config(profile: str) -> pathlib.Path:
     Returns:
         The file now used by ``load_overrides()`` and ``save_config()``.
 
+    A missing "sim" file is first copied from ``SIM_STARTER_FILE``, so a fresh
+    checkout starts with the everyday settings; an existing one is never replaced.
+
     Raises:
-        SystemExit: If the "sim" or "ref" file does not exist (without it the
-            profile would silently run the code defaults).  A missing "exp" file
-            means the code defaults, as before.
+        SystemExit: If the "ref" file, or the "sim" file and its starter, do not
+            exist (without them the profile would silently run the code defaults).
+            A missing "exp" file means the code defaults, as before.
     """
     path = CONFIG_FILES[profile]
+    if profile == "sim" and not path.exists() and SIM_STARTER_FILE.exists():
+        partial = path.with_suffix(".json.tmp")
+        shutil.copyfile(SIM_STARTER_FILE, partial)
+        partial.replace(path)
+        print(f"Settings: created {path.name} from {SIM_STARTER_FILE.name}", file=sys.stderr)
     if profile != "exp" and not path.exists():
         raise SystemExit(f"--config {profile}: settings file not found: {path}")
     config_io.OVERRIDE_FILE = path
@@ -228,7 +244,7 @@ def main(argv: list[str] | None = None) -> None:
         # This guarantees that _algae_shape_map, _sardine_shape_map, and
         # _sailfish_shape_map are perfectly consistent with simulation state
         # regardless of any reentrant idle() calls that macOS may fire during
-        # the transition (see PROJECT_LOG.md renderer crash-fix notes).
+        # the transition.
         renderer.reset(simulation.sardines, simulation.sailfish, simulation.algae)
 
     @window.event

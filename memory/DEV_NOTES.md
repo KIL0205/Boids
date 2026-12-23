@@ -97,5 +97,5 @@ Test command:
 
 For documentation updates:
 - update [PROJECT_LOG.md](../PROJECT_LOG.md) with current-state changes first
-- add completed milestone summary to [ARCHIVE.md](ARCHIVE.md)
+- keep the history of changes in commit messages, not in these files
 - keep this file focused on actionable engineering detail, not full changelog prose

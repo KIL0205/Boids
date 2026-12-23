@@ -14,7 +14,7 @@ interactions with other fields, and recommended tuning guidance.
 Override mechanism
 ------------------
 At startup, ``config_io.py`` reads the settings file of the chosen profile
-(``main.py --config``; ``boids_overrides.json`` by default), and its values take
+(``main.py --config``; profile ``sim`` by default), and its values take
 the place of the defaults below.  The live config menu (TAB) replaces fields at
 runtime.  Neither mechanism changes this file: all changes are ephemeral or
 written to the profile's file with the in-app Save (S key).

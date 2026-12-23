@@ -862,8 +862,7 @@ class Renderer:
         # we process eaten ids.
         # Guard: skip if a circle already exists (protects against double-
         # processing when update() runs twice before draw() on macOS during
-        # fullscreen/resize transitions — see renderer crash-fix notes in
-        # PROJECT_LOG.md).
+        # fullscreen/resize transitions).
         algae_size_f = float(cfg.algae_size)
         algae_born = simulation._algae_born
         if algae_born:

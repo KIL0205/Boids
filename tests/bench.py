@@ -320,7 +320,7 @@ BENCHMARK_SCENARIOS: list[Scenario] = [
     # In headless mode the BaitballDebugOverlay.draw() call is never made, so
     # only simulation-side state preparation (baitball detection, debug slot
     # writes) is captured.  A real rendering overhead measurement requires a
-    # display; see PROJECT_LOG for previously recorded overlay profiling data.
+    # display.
     Scenario(
         name="debug_on",
         description="Debug config with all visualization toggles ON",
