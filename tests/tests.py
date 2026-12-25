@@ -11374,3 +11374,165 @@ class TestRendererLifecycleCleanup(unittest.TestCase):
         self.assertIn(sid, shape_map)
         self.assertFalse(shape.deleted)
 
+
+
+class TestSpatialHashPairsWithin(unittest.TestCase):
+    """pairs_within() finds exactly the pairs query_position() finds, point by point."""
+
+    def _check(self, W, H, cell, radius, n_agents, n_points, seed):
+        rng = np.random.default_rng(seed)
+        grid = SpatialHash(cell, W, H)
+        agents = [_boid_at(float(x), float(y))
+                  for x, y in zip(rng.uniform(0, W, n_agents), rng.uniform(0, H, n_agents))]
+        for a in agents:
+            grid.insert(a)
+        xs = rng.uniform(0, W, n_points)
+        ys = rng.uniform(0, H, n_points)
+        # Points on and near the edges and cell borders, where wrapping matters.
+        xs[:8] = [0.0, W - 1e-9, cell, cell - 1e-9, W - radius, radius, W * 0.5, 0.0]
+        ys[:8] = [0.0, H - 1e-9, 0.0, cell, H - radius, radius, H - 1e-9, H * 0.5]
+        result = grid.pairs_within(xs, ys, radius)
+        self.assertIsNotNone(result)
+        point, agent, listed = result
+        got = sorted((int(p), id(listed[a])) for p, a in zip(point, agent))
+        want = sorted((k, id(a)) for k in range(n_points)
+                      for a in grid.query_position(float(xs[k]), float(ys[k]), radius))
+        self.assertEqual(got, want)
+        return len(want)
+
+    def test_matches_query_position(self):
+        self.assertGreater(self._check(3024, 1720, 60.0, 14.0, 800, 3000, 1), 0)
+
+    def test_matches_with_a_narrow_last_cell(self):
+        # 3010 / 60 leaves a 10 px wide last column: some pairs within 14 px lie
+        # in cells query_position() does not search, and must stay unfound.
+        self._check(3010, 1205, 60.0, 14.0, 1500, 3000, 2)
+
+    def test_matches_with_a_wider_search(self):
+        self._check(1400, 700, 40.0, 90.0, 600, 1000, 3)
+
+    def test_too_small_world_returns_none(self):
+        grid = SpatialHash(60.0, 100.0, 1000.0)    # 2 columns: query's slow path
+        grid.insert(_boid_at(10.0, 10.0))
+        self.assertIsNone(grid.pairs_within(np.array([5.0]), np.array([5.0]), 14.0))
+
+    def test_empty_grid_or_no_points(self):
+        grid = SpatialHash(60.0, 1000.0, 1000.0)
+        point, agent, listed = grid.pairs_within(np.array([5.0]), np.array([5.0]), 14.0)
+        self.assertEqual((len(point), len(agent), listed), (0, 0, []))
+        grid.insert(_boid_at(10.0, 10.0))
+        point, agent, _ = grid.pairs_within(np.empty(0), np.empty(0), 14.0)
+        self.assertEqual((len(point), len(agent)), (0, 0))
+
+
+class TestAlgaeEatingAllAtOnce(unittest.TestCase):
+    """The sardine-algae eating pass gives the same result as one query per sardine."""
+
+    def _run(self, per_sardine: bool):
+        import random
+        random.seed(5)
+        np.random.seed(5)
+        cfg = SimConfig(window_width=1200, window_height=800, num_sardines=900,
+                        num_sailfish=2, num_algae=600, algae_eat_radius=14.0,
+                        sardine_eat_threshold=2)
+        sim = Simulation(cfg)
+        sim._respawn_rng = np.random.default_rng(9)
+        if per_sardine:
+            sim._algae_grid.pairs_within = lambda *args: None
+        record = []
+        for _ in range(40):
+            sim.update(1 / 60)
+            record.append((
+                len(sim.sardines), len(sim.algae), sim.stats_algae_eaten,
+                tuple((s.food_counter, s.hunger_timer) for s in sim.sardines),
+                tuple(tuple(a.position) for a in sim.algae),
+            ))
+        return record
+
+    def test_same_as_per_sardine_queries(self):
+        fast, slow = self._run(False), self._run(True)
+        self.assertGreater(fast[-1][2], 0, "the test world must see algae eaten")
+        self.assertEqual(fast, slow)
+
+
+class _BulkTri:
+    """Stands in for pyglet.shapes.Triangle in _sync_shapes_vel_color."""
+
+    _anchor_x = 0.0
+    _anchor_y = 0.0
+
+    def _update_translation(self) -> None:
+        pass
+
+    def _update_vertices(self) -> None:
+        pass
+
+
+class TestSardineBulkSync(unittest.TestCase):
+    """The NumPy sardine sync gives the values the shape-by-shape sync gives."""
+
+    def _agents(self, rng, n):
+        agents = [_boid_at(float(x), float(y), float(vx), float(vy))
+                  for x, y, vx, vy in rng.uniform(-150, 3000, (n, 4))]
+        for a in agents:
+            a.age = float(rng.uniform(0, 120))
+        agents[0].velocity[:] = 0.0            # no heading: falls back to +x
+        agents[1].velocity[:] = (-50.0, 1e-12)  # heading next to the ±π seam
+        return agents
+
+    def test_vertices_colours_and_turn_state_match(self):
+        from rendering import renderer as R
+        rng = np.random.default_rng(8)
+        for palette in ("rainbow", "cool", "warm", "ocean", "sunset", "mono", "other"):
+            for driver in ("velocity", "age"):
+                with self.subTest(palette=palette, driver=driver):
+                    n = 400
+                    agents = self._agents(rng, n)
+                    tris = [_BulkTri() for _ in range(n)]
+                    states = [R._VelColorState() for _ in range(n)]
+                    prev, turn = np.zeros(n), np.zeros(n)
+                    frames = np.zeros(n, dtype=np.int64)
+                    kw = dict(max_speed=150.0, w_heading=1.0, w_speed=0.7, w_turn=0.9,
+                              smoothing=0.8, driver=driver, palette=palette,
+                              age_gradient_seconds=60.0)
+                    for _ in range(4):
+                        for a in agents[2:]:
+                            th = float(rng.normal(0.0, 0.5))
+                            c, s = math.cos(th), math.sin(th)
+                            vx, vy = float(a.velocity[0]), float(a.velocity[1])
+                            a.velocity[:] = (c * vx - s * vy, s * vx + c * vy)
+                        R._sync_shapes_vel_color(
+                            tris, agents, 6.0, kw["max_speed"], states, kw["w_heading"],
+                            kw["w_speed"], kw["w_turn"], kw["smoothing"], driver, palette, 60.0)
+                        pos = np.array([a.position for a in agents])
+                        vel = np.array([a.velocity for a in agents])
+                        hx, hy, mag, *xy = R._sardine_triangle_arrays(pos, vel, 6.0)
+                        ages = np.array([a.age for a in agents])
+                        rgb = R._sardine_colour_arrays(hx, hy, mag, ages, prev, turn, frames, **kw)
+                        want_xy = np.array([(t._x, t._y, t._x2, t._y2, t._x3, t._y3) for t in tris])
+                        np.testing.assert_array_equal(np.stack(xy, axis=1), want_xy)
+                        np.testing.assert_array_equal(rgb, [t.color[:3] for t in tris])
+                        np.testing.assert_array_equal(turn, [s.smooth_turn for s in states])
+                        np.testing.assert_array_equal(prev, [s.prev_angle for s in states])
+                        np.testing.assert_array_equal(frames, [s.frames for s in states])
+
+    def test_turn_state_follows_births_deaths_and_flush(self):
+        from rendering import renderer as R
+        bulk = R._SardineBulkSync()
+        states = [R._VelColorState() for _ in range(3)]
+        for k, vs in enumerate(states):
+            vs.prev_angle, vs.smooth_turn, vs.frames = 0.1 * k, 0.01 * k, k
+        bulk._load_states(states)
+        bulk._smooth_turn += 1.0                     # one frame advanced in the arrays
+        born = R._VelColorState()
+        born.smooth_turn = 7.0
+        states.append(born)                          # birth, appended in place
+        bulk._load_states(states)
+        np.testing.assert_array_equal(bulk._smooth_turn, [1.0, 1.01, 1.02, 7.0])
+        survivors = [states[3], states[1]]           # deaths: a new list
+        bulk._load_states(survivors)
+        np.testing.assert_array_equal(bulk._smooth_turn, [7.0, 1.01])
+        self.assertEqual(states[0].smooth_turn, 1.0)  # flushed before the reload
+        bulk._frames += 5
+        bulk.flush()
+        self.assertEqual((states[3].frames, states[1].frames), (5, 6))

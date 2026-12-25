@@ -564,11 +564,28 @@ class Simulation:
             if self.algae:
                 eat_r = self.config.algae_eat_radius
                 to_eat: set = set()
-                for sardine in self.sardines:
-                    for alga in self._algae_grid.query(sardine, eat_r):
-                        to_eat.add(alga)
+                # All sardine-alga contacts at once.  _s_pos still holds this
+                # step's integrated positions in list order (nothing has moved
+                # or removed a sardine since _batch_integrate_sardines), and
+                # pairs_within() finds exactly the pairs query() would.
+                pairs = None
+                if self._s_n == len(self.sardines):
+                    sp = self._s_pos[:self._s_n]
+                    pairs = self._algae_grid.pairs_within(sp[:, 0], sp[:, 1], eat_r)
+                if pairs is not None:
+                    s_idx, a_idx, grid_algae = pairs
+                    sardines = self.sardines
+                    for i, j in zip(s_idx.tolist(), a_idx.tolist()):
+                        to_eat.add(grid_algae[j])
+                        sardine = sardines[i]
                         sardine.food_counter += 1
                         sardine.hunger_timer = 0.0
+                else:
+                    for sardine in self.sardines:
+                        for alga in self._algae_grid.query(sardine, eat_r):
+                            to_eat.add(alga)
+                            sardine.food_counter += 1
+                            sardine.hunger_timer = 0.0
 
                 if to_eat:
                     self._algae_eaten_ids.update(map(id, to_eat))

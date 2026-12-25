@@ -5,7 +5,10 @@ Pyglet 2.x drawing layer for the sardine / sailfish simulation.
 
 Draws each sardine as a heading-oriented filled triangle inside a single
 pyglet Batch.  The batch is submitted to the GPU with one draw call per
-frame, so this layer has minimal overhead for up to ~500 agents.
+frame.  The vertices and colours of all sardine triangles are computed with
+NumPy and written into the batch's vertex buffers in one pass
+(``_SardineBulkSync``); the shape-by-shape functions ``_sync_shapes`` and
+``_sync_shapes_vel_color`` define the same values and remain the fallback.
 
 Dynamic palette coloring
 -----------------------
@@ -588,6 +591,10 @@ class Renderer:
         # Per-fish velocity-color state (rebuilt in reset()).
         self._vel_states: list[_VelColorState] = []
 
+        # Writes all sardine triangles per frame in one NumPy pass; holds the
+        # turn-rate state of _vel_states as arrays between flush() calls.
+        self._sardine_bulk = _SardineBulkSync()
+
         # Track previous color settings to detect transitions.
         # On sardine driver/palette change: reset EMA state; restore white if
         # the active palette transitions to "white".
@@ -760,6 +767,7 @@ class Renderer:
                 or sardine_palette != self._prev_sardine_palette):
             # Reset per-fish EMA state so the first frame after a switch has
             # no stale turn-rate estimate regardless of which mode we enter.
+            self._sardine_bulk.flush()
             for vs in self._vel_states:
                 vs.frames = 0
             if sardine_palette == "white":
@@ -771,12 +779,29 @@ class Renderer:
             self._prev_sardine_driver = sardine_driver
             self._prev_sardine_palette = sardine_palette
 
+        bulk = self._sardine_bulk
         if sardine_palette == "white":
-            _sync_shapes(
-                self._sardine_shapes, simulation.sardines,
-                sardine_size_f,
-            )
-        else:
+            if not bulk.write(self._sardine_shapes, simulation.sardines, sardine_size_f):
+                _sync_shapes(
+                    self._sardine_shapes, simulation.sardines,
+                    sardine_size_f,
+                )
+        elif not bulk.write(
+            self._sardine_shapes, simulation.sardines, sardine_size_f,
+            self._vel_states,
+            {
+                "max_speed": float(cfg.sardine_max_speed),
+                "w_heading": cfg.vel_color_heading_weight,
+                "w_speed": cfg.vel_color_speed_weight,
+                "w_turn": cfg.vel_color_turn_weight,
+                "smoothing": cfg.vel_color_smoothing,
+                "driver": sardine_driver,
+                "palette": sardine_palette,
+                "age_gradient_seconds": cfg.sardine_age_gradient_seconds,
+            },
+        ):
+            # Shape by shape, on the _VelColorState objects themselves.
+            bulk.flush()
             _sync_shapes_vel_color(
                 self._sardine_shapes,
                 simulation.sardines,
@@ -1164,6 +1189,291 @@ def _sync_shapes_vel_color(
 
         r, g, b = _hsv_to_rgb(hue, sat, value)
         tri.color = (r, g, b, 255)
+
+
+# ── Bulk sardine sync (NumPy) ────────────────────────────────────────────────
+# The functions below compute, for all sardines at once, the same float64
+# values that _sync_shapes / _sync_shapes_vel_color compute one by one, with the
+# same operations in the same order, so the result is identical.
+
+def _sardine_triangle_arrays(
+    pos: np.ndarray, vel: np.ndarray, size: float,
+) -> tuple[np.ndarray, ...]:
+    """Return ``(hx, hy, mag, x, y, x2, y2, x3, y3)`` for all sardines.
+
+    ``(x, y)`` is the tip, ``(x2, y2)`` and ``(x3, y3)`` the rear corners, as
+    ``_sync_shapes`` writes them into ``tri._x`` … ``tri._y3``; ``hx, hy`` the
+    unit heading and ``mag`` the speed.
+    """
+    size2 = size * 2.0
+    px, py = pos[:, 0], pos[:, 1]
+    vx, vy = vel[:, 0], vel[:, 1]
+    mag = np.sqrt(vx * vx + vy * vy)
+    moving = mag > 1e-9
+    div = np.where(moving, mag, 1.0)
+    hx = np.where(moving, vx / div, 1.0)
+    hy = np.where(moving, vy / div, 0.0)
+    x,  y  = px + hx * size2,             py + hy * size2
+    x2, y2 = px - hx * size - hy * size,  py - hy * size + hx * size
+    x3, y3 = px - hx * size + hy * size,  py - hy * size - hx * size
+    return hx, hy, mag, x, y, x2, y2, x3, y3
+
+
+def _sardine_colour_arrays(
+    hx: np.ndarray,
+    hy: np.ndarray,
+    mag: np.ndarray,
+    ages: np.ndarray | None,
+    prev_angle: np.ndarray,
+    smooth_turn: np.ndarray,
+    frames: np.ndarray,
+    *,
+    max_speed: float,
+    w_heading: float,
+    w_speed: float,
+    w_turn: float,
+    smoothing: float,
+    driver: str,
+    palette: str,
+    age_gradient_seconds: float,
+) -> np.ndarray:
+    """Return the ``(N, 3)`` RGB colours ``_sync_shapes_vel_color`` would set.
+
+    Advances the turn-rate state ``prev_angle``, ``smooth_turn`` and ``frames``
+    (the fields of ``_VelColorState``, one row per sardine) in place, as
+    ``_sync_shapes_vel_color`` does.  ``ages`` is needed only for the age driver.
+    """
+    band = _PALETTE_BANDS.get(palette, _PALETTE_BANDS["rainbow"])
+    hue_min, hue_max, vel_val = band
+    band_width     = hue_max - hue_min
+    full_wheel     = band_width >= 1.0
+    is_mono        = (palette == "mono")
+    use_age_driver = (driver == "age")
+    inv_mspd       = 1.0 / max(max_speed, 1.0)
+    sat_range      = 1.0 - _VEL_SAT_MIN
+    age_denom      = max(age_gradient_seconds, 1e-6)
+    hue_center     = (hue_min + hue_max) * 0.5
+    band_half      = band_width * 0.5
+
+    angle = np.arctan2(hy, hx)
+    da = angle - prev_angle
+    da = np.where(da > math.pi, da - _TWO_PI, da)
+    da = np.where(da < -math.pi, da + _TWO_PI, da)
+    smooth_turn[:] = np.where(
+        frames >= 1,
+        smoothing * smooth_turn + (1.0 - smoothing) * np.abs(da),
+        smooth_turn,
+    )
+    prev_angle[:] = angle
+    frames += 1
+
+    speed_norm = np.minimum(mag * inv_mspd, 1.0)
+    turn_norm  = np.minimum(smooth_turn / _VEL_TURN_REF, 1.0)
+    if use_age_driver:
+        driver_scalar = np.minimum(np.maximum(ages / age_denom, 0.0), 1.0)
+    else:
+        heading_01 = angle / _TWO_PI % 1.0
+        driver_scalar = (heading_01 * w_heading
+                         + speed_norm * _VEL_SPEED_HUE_RANGE * w_speed) % 1.0
+
+    n = len(hx)
+    if is_mono:
+        mono_signal = driver_scalar if use_age_driver else (speed_norm * w_speed)
+        value = np.maximum(0.30, np.minimum(0.95, 0.35 + mono_signal * 0.55))
+        sat   = np.zeros(n)
+        hue   = np.full(n, 0.58)
+    else:
+        if full_wheel:
+            hue = driver_scalar
+        else:
+            hue = (hue_center + band_half * np.cos(driver_scalar * _TWO_PI)) % 1.0
+        if use_age_driver:
+            sat = np.ones(n)
+        else:
+            sat = np.maximum(_VEL_SAT_MIN, 1.0 - turn_norm * w_turn * sat_range)
+        value = np.full(n, vel_val)
+
+    # _hsv_to_rgb, vectorised.  Its sat == 0 shortcut gives the same result as
+    # the general formula, where p, q and t all equal v.
+    h6 = hue * 6.0
+    i  = h6.astype(np.int64)
+    f  = h6 - i
+    p  = value * (1.0 - sat)
+    q  = value * (1.0 - sat * f)
+    t  = value * (1.0 - sat * (1.0 - f))
+    i %= 6
+    rgb = np.empty((n, 3))
+    for k, (r, g, b) in enumerate(((value, t, p), (q, value, p), (p, value, t),
+                                   (p, q, value), (t, p, value), (value, p, q))):
+        sel = i == k
+        rgb[sel, 0] = r[sel]
+        rgb[sel, 1] = g[sel]
+        rgb[sel, 2] = b[sel]
+    return (rgb * 255).astype(np.int64)
+
+
+class _SardineBulkSync:
+    """Write the vertices and colours of all sardine triangles in one NumPy pass.
+
+    Updating thousands of pyglet Triangles one by one costs several
+    milliseconds per frame.  This class writes the same values straight into the
+    vertex buffers of the batch.  The Triangle shapes, the shape maps and their
+    birth/death handling in ``Renderer.draw`` stay as they are: the shapes still
+    own each sardine's place in the batch.  This class keeps:
+
+    * the buffer index of every triangle's vertices, read again whenever the
+      shape list is replaced or grows;
+    * the turn-rate state of the sardines as arrays.  ``flush()`` copies it
+      back into the ``_VelColorState`` objects; call it before anything else
+      reads or resets them.
+
+    The shapes' own Python fields (``_x`` … ``_y3``, ``_rgba``) are not updated.
+    Nothing in the renderer reads them back.
+    """
+
+    def __init__(self) -> None:
+        self._shapes: list | None = None     # list the layout was read from
+        self._n = 0
+        self._domain = None
+        self._starts = np.empty(0, dtype=np.intp)
+        self._vidx = np.empty(0, dtype=np.intp)
+        self._states: list | None = None     # list the state arrays mirror
+        self._snapshot: tuple = ()           # its objects, row by row
+        self._prev_angle  = np.empty(0)
+        self._smooth_turn = np.empty(0)
+        self._frames      = np.empty(0, dtype=np.int64)
+
+    # ── layout ──────────────────────────────────────────────────────────
+
+    def _layout(self, shapes: list) -> bool:
+        """Know every triangle's vertex index; False if they cannot be bulk-written."""
+        n = len(shapes)
+        if shapes is self._shapes and n == self._n:
+            return self._domain is not None or n == 0
+        keep = self._n if (shapes is self._shapes and n > self._n
+                           and self._domain is not None) else 0
+        try:
+            vls = [tri._vertex_list for tri in shapes[keep:]]
+        except AttributeError:
+            vls = [None]
+        domain = self._domain if keep else (vls[0].domain if vls and vls[0] is not None else None)
+        ok = domain is not None and all(
+            vl is not None and vl.domain is domain and vl.count == 3 for vl in vls)
+        if ok:
+            bufs = domain.attrib_name_buffers
+            ok = all(name in bufs for name in ("position", "translation", "colors"))
+            ok = ok and bufs["position"].count == 2 and bufs["translation"].count == 2
+            ok = ok and bufs["colors"].count == 4
+        if not ok:
+            self._shapes, self._n, self._domain = None, 0, None
+            return n == 0
+        new = np.fromiter((vl.start for vl in vls), dtype=np.intp, count=len(vls))
+        self._starts = np.concatenate((self._starts[:keep], new))
+        self._vidx = (self._starts[:, None] + np.arange(3)).ravel()
+        self._shapes, self._n, self._domain = shapes, n, domain
+        return True
+
+    # ── turn-rate state ─────────────────────────────────────────────────
+
+    def flush(self) -> None:
+        """Copy the state arrays back into their ``_VelColorState`` objects."""
+        for vs, a, t, f in zip(self._snapshot, self._prev_angle.tolist(),
+                               self._smooth_turn.tolist(), self._frames.tolist()):
+            vs.prev_angle = a
+            vs.smooth_turn = t
+            vs.frames = f
+        self._states, self._snapshot = None, ()
+
+    def _load_states(self, states: list) -> None:
+        n, n0 = len(states), len(self._snapshot)
+        if states is self._states and n == n0:
+            return
+        if states is self._states and n > n0 and (n0 == 0 or states[n0 - 1] is self._snapshot[-1]):
+            tail = states[n0:]                       # births appended in place
+            pre  = (self._prev_angle, self._smooth_turn, self._frames)
+        else:
+            self.flush()
+            tail = states
+            pre  = (np.empty(0), np.empty(0), np.empty(0, dtype=np.int64))
+        k = len(tail)
+        self._prev_angle = np.concatenate(
+            (pre[0], np.fromiter((vs.prev_angle for vs in tail), dtype=np.float64, count=k)))
+        self._smooth_turn = np.concatenate(
+            (pre[1], np.fromiter((vs.smooth_turn for vs in tail), dtype=np.float64, count=k)))
+        self._frames = np.concatenate(
+            (pre[2], np.fromiter((vs.frames for vs in tail), dtype=np.int64, count=k)))
+        self._states, self._snapshot = states, tuple(states)
+
+    # ── per frame ───────────────────────────────────────────────────────
+
+    def write(
+        self,
+        shapes: list,
+        agents: list,
+        size: float,
+        states: list | None = None,
+        colour: dict | None = None,
+    ) -> bool:
+        """Write the triangles of *agents* into the buffers of *shapes*.
+
+        With *colour* (the keyword arguments of ``_sardine_colour_arrays``) the
+        colours are written too and *states* advances; without it only the
+        vertices, as ``_sync_shapes`` does.  Returns False, having changed
+        nothing, if the shapes cannot be written in bulk; the caller then syncs
+        shape by shape (after ``flush()``).
+        """
+        n = len(agents)
+        if len(shapes) != n or (colour is not None and len(states) != n):
+            return False
+        if not self._layout(shapes):
+            return False
+        if n == 0:
+            return True
+        pos = np.concatenate([a.position for a in agents]).astype(np.float64, copy=False)
+        vel = np.concatenate([a.velocity for a in agents]).astype(np.float64, copy=False)
+        hx, hy, mag, x, y, x2, y2, x3, y3 = _sardine_triangle_arrays(
+            pos.reshape(n, 2), vel.reshape(n, 2), size)
+
+        # Triangle stores the tip as translation and the corners relative to
+        # it (Triangle._get_vertices, anchor 0).
+        ax0 = -shapes[0]._anchor_x
+        ay0 = -shapes[0]._anchor_y
+        rel = np.empty((n, 3, 2))
+        rel[:, 0, 0] = ax0
+        rel[:, 0, 1] = ay0
+        rel[:, 1, 0] = x2 + ax0 - x
+        rel[:, 1, 1] = y2 + ay0 - y
+        rel[:, 2, 0] = x3 + ax0 - x
+        rel[:, 2, 1] = y3 + ay0 - y
+        tip = np.repeat(np.stack((x, y), axis=1), 3, axis=0)
+
+        rgb = None
+        if colour is not None:
+            self._load_states(states)
+            ages = None
+            if colour["driver"] == "age":
+                ages = np.fromiter((float(getattr(a, "age", 0.0)) for a in agents),
+                                   dtype=np.float64, count=n)
+            rgb = _sardine_colour_arrays(
+                hx, hy, mag, ages, self._prev_angle, self._smooth_turn, self._frames,
+                **colour)
+
+        bufs = self._domain.attrib_name_buffers
+        vidx = self._vidx
+        lo = int(self._starts.min())
+        span = int(self._starts.max()) + 3 - lo
+        position = np.ctypeslib.as_array(bufs["position"].data).reshape(-1, 2)
+        position[vidx] = rel.reshape(-1, 2)
+        bufs["position"].invalidate_region(lo, span)
+        translation = np.ctypeslib.as_array(bufs["translation"].data).reshape(-1, 2)
+        translation[vidx] = tip
+        bufs["translation"].invalidate_region(lo, span)
+        if rgb is not None:
+            colors = np.ctypeslib.as_array(bufs["colors"].data).reshape(-1, 4)
+            colors[vidx, :3] = np.repeat(rgb, 3, axis=0)
+            colors[vidx, 3] = 255
+            bufs["colors"].invalidate_region(lo, span)
+        return True
 
 
 def _sync_circle_positions(

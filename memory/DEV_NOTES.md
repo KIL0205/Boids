@@ -85,6 +85,10 @@ High-impact established patterns:
 - avoid per-frame temporary list/array allocations in inner loops
 - prefer batched/vectorized paths only above measured crossover points
 
+Bulk paths that must stay identical to their one-by-one definitions:
+- Sardine drawing: `_SardineBulkSync` in [rendering/renderer.py](../rendering/renderer.py) writes the vertices and colours of all sardine triangles straight into the batch's vertex buffers. `_sync_shapes` and `_sync_shapes_vel_color` define the values and are the fallback; `TestSardineBulkSync` compares them. While bulk writing runs, the turn-rate state of the sardines lives in arrays: call `_sardine_bulk.flush()` before reading or resetting `_VelColorState` objects.
+- Sardine–algae eating: `SpatialHash.pairs_within()` finds all contacts at once, the same pairs as one `query()` per sardine (`TestSpatialHashPairsWithin`, `TestAlgaeEatingAllAtOnce`). It reads the positions from `_s_pos`, which match the sardine list only until something moves or removes a sardine after `_batch_integrate_sardines()`; keep the eating pass right after it.
+
 Bench command:
 - `python -m tests.bench`
 

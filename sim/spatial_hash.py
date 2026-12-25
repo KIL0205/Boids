@@ -32,6 +32,8 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 if TYPE_CHECKING:
     from sim.boid import Boid
 
@@ -292,6 +294,81 @@ class SpatialHash:
                         if dx * dx + dy * dy <= r2:
                             r_append(other)
         return results if results else _EMPTY_LIST
+
+    def pairs_within(
+        self, xs: np.ndarray, ys: np.ndarray, radius: float,
+    ) -> tuple[np.ndarray, np.ndarray, list["Boid"]] | None:
+        """Find for many points at once the agents ``query_position`` would return.
+
+        Point ``k`` at ``(xs[k], ys[k])`` is matched against the stored agents as
+        ``query_position(xs[k], ys[k], radius)`` matches them: the same cells are
+        searched, and the toroidal distance and the ``<= radius`` test are the same
+        float64 operations.  So the pairs are the same; only their order differs.
+
+        Args:
+            xs, ys: Float64 coordinates of the points, one entry per point.
+            radius: Search radius (pixels).
+
+        Returns:
+            ``(point_index, agent_index, agents)``: pair ``m`` links point
+            ``point_index[m]`` to ``agents[agent_index[m]]``.  ``None`` when the
+            grid is too small for the fast path of ``query_position``, in which
+            case the caller should query point by point.
+        """
+        cs   = self.cell_size
+        nc   = self._num_cols
+        nr   = self._num_rows
+        span = max(1, math.ceil(radius / cs))
+        if not (nc > 2 * span and nr > 2 * span):
+            return None
+
+        agents: list["Boid"] = []
+        cell_ids: list[int] = []
+        for (col, row), cell in self._cells.items():
+            agents.extend(cell)
+            cell_ids.extend([col * nr + row] * len(cell))
+        n_pts = len(xs)
+        if not agents or n_pts == 0:
+            empty = np.empty(0, dtype=np.intp)
+            return empty, empty, agents
+
+        n_ag = len(agents)
+        ax = np.fromiter((a._gx for a in agents), dtype=np.float64, count=n_ag)
+        ay = np.fromiter((a._gy for a in agents), dtype=np.float64, count=n_ag)
+
+        # Agents sorted by cell; cell c holds order[first[c]:first[c] + count[c]].
+        cid   = np.asarray(cell_ids, dtype=np.intp)
+        order = np.argsort(cid, kind="stable")
+        count = np.bincount(cid, minlength=nc * nr)
+        first = np.cumsum(count) - count
+
+        # The (2*span+1)^2 cells each point searches; all distinct (fast path).
+        offs = np.arange(-span, span + 1)
+        cols = (np.floor_divide(xs, cs).astype(np.intp)[:, None] + offs) % nc
+        rows = (np.floor_divide(ys, cs).astype(np.intp)[:, None] + offs) % nr
+        cells = (cols[:, :, None] * nr + rows[:, None, :]).reshape(n_pts, -1)
+
+        # One candidate per (point, agent in a searched cell).
+        n_cand = count[cells].ravel()
+        total = int(n_cand.sum())
+        if total == 0:
+            empty = np.empty(0, dtype=np.intp)
+            return empty, empty, agents
+        point = np.repeat(np.arange(n_pts).repeat(cells.shape[1]), n_cand)
+        block = np.cumsum(n_cand) - n_cand
+        slot = np.repeat(first[cells].ravel() - block, n_cand) + np.arange(total)
+        agent = order[slot]
+
+        W  = self.world_width
+        H  = self.world_height
+        hw = self._half_w
+        hh = self._half_h
+        dx = xs[point] - ax[agent]
+        dy = ys[point] - ay[agent]
+        dx = np.where(dx > hw, dx - W, np.where(dx < -hw, dx + W, dx))
+        dy = np.where(dy > hh, dy - H, np.where(dy < -hh, dy + H, dy))
+        hit = dx * dx + dy * dy <= radius * radius
+        return point[hit], agent[hit], agents
 
     def query_first(self, agent: "Boid", radius: float) -> "Boid | None":
         """Return the nearest neighbour within *radius*, or ``None``.

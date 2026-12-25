@@ -45,11 +45,11 @@ from utils import sleep_prevention
 _REPO = pathlib.Path(__file__).resolve().parent
 
 # Settings file of each --config profile.
-#   exp — boids_overrides.json: the owner's own settings.  They use many values from the
-#         research but are not its reference (other threat rule and side reach, no mouth
-#         zone, a much larger world).
-#   sim — the everyday settings (the default; owner's choice, 2026-12-23), saved on
-#         2026-12-17.  Git-ignored like exp; a computer without it starts from
+#   exp — boids_overrides.json: the owner's own settings, for trying changes.  They use
+#         many values from the research but are not its reference (no mouth zone, more
+#         animals in a larger world).
+#   sim — the everyday settings (the default; owner's choice, 2026-12-23), taken from exp
+#         on 2026-12-24.  Git-ignored like exp; a computer without it starts from
 #         SIM_STARTER_FILE.
 #   ref — the settings of the final research reference for short visits (PROJECT_LOG.md,
 #         section 3), in a window sized like the other profiles, with the numbers and
@@ -60,7 +60,7 @@ CONFIG_FILES: dict[str, pathlib.Path] = {
     "ref": config_io.REFERENCE_FILE,
 }
 
-# Tracked copy of the sim settings as saved on 2026-12-17.  The first start of ``sim``
+# Tracked copy of the sim settings as set on 2026-12-24.  The first start of ``sim``
 # on a computer without its own file copies it there; the app never writes it.
 SIM_STARTER_FILE = _REPO / "config" / "sim_settings.json"
 

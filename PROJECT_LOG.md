@@ -90,6 +90,7 @@ Algae:
 
 Rendering:
 - Single batch for fish/algae shapes.
+- Each frame the vertices and colours of all sardine triangles are computed with NumPy and written into the batch's vertex buffers in one pass. The triangles, their shape maps and the handling of births and deaths are unchanged; shape by shape is the fallback.
 - HUD + optional population graph overlays.
 - Sardine color transition resets are handled to avoid stale-color carryover.
 - Renderer reconciliation safety-net detects and prunes stale cached shapes on count mismatch (no normal-path cost).
@@ -211,6 +212,6 @@ Keyboard and mouse controls: [README.md](README.md).
 - No in-app undo/reset-to-defaults flow.
 - No profile reads the size of the screen: `pyglet.canvas` does not exist in pyglet 2.1, so `main.py` falls back to a window of 1400 × 700 points. Where pyglet counts physical pixels (Retina), the world is then twice as wide and high until the window is enlarged.
 - Below 500 sardines their forces are computed one by one, from 500 on as arrays or, with `sardine_use_gpu`, on the graphics card. The first two agree to rounding. The card works with 32-bit numbers, so a sardine almost exactly on a limit of a rule can be treated differently for one step.
-- With about 6,000 sardines and 16 sailfish one step of the simulation alone takes about 16 ms (Apple Silicon, graphics card on), as long as a whole frame at 60 per second. The research reference in its validated world (600 sardines) needs about 6 ms, and a little more once fewer than 500 sardines are left.
+- With the `sim` profile in a screen-sized world (3024 × 1718 px: about 5,000 sardines, 20 sailfish and 400 algae) a frame takes about 15 ms on an Apple M5 with the graphics card on: 12 ms for the simulation, 3 ms for drawing. So the app runs at about its 60 frames per second there, a NumPy-only run (no graphics card) at about 15. The school reaches the profile's limit of 10,000 sardines in a minute or two; then a frame takes about 31 ms (32 frames per second). The research reference in its validated world (600 sardines) needs about 6 ms, and a little more once fewer than 500 sardines are left.
 - A settings file with energy marks that contradict each other loses all three; in code they raise an error.
 - Most older settings have no limits. A hand-edited file with, for example, `cell_size` or `target_fps` 0 or a negative number of animals still stops the start.

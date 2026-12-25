@@ -75,9 +75,13 @@ Shift), Enter switches or cycles a choice, S saves to the profile's file, and TA
 ESC closes the menu. Changes apply at once. Without a save they last until you quit.
 Many rows show an explanation below the panel while they are selected.
 
-With about 6,000 sardines and 16 sailfish, one step of the simulation takes about
-16 ms on Apple Silicon with the graphics card in use. If the window is slow,
-remove sardines with ↓ or turn on "GPU sardine forces" (menu section PERFORMANCE).
+With the `sim` profile in a screen-sized window (about 5,000 sardines, 20 sailfish and 400 algae),
+a frame takes about 15 ms on an Apple M5 with the graphics card in use: 12 ms for the
+simulation and 3 ms for drawing, so the window runs at about 60 frames per second. The
+school then grows to the profile's limit of 10,000 sardines in a minute or two, and a
+frame takes about 31 ms (about 32 frames per second). For a faster window, lower
+"Sardine max" (menu section ECOLOGY), remove sardines with ↓, or turn on "GPU sardine
+forces" (menu section PERFORMANCE).
 
 ## Settings
 
